@@ -39,7 +39,6 @@ import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
 import androidx.camera.video.Recorder
 import androidx.camera.video.VideoCapture
-import androidx.camera.video.ExperimentalVideo
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.UseCase
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
@@ -380,7 +379,6 @@ fun LiveCameraView(
  * Asynchronously initializes and binds the camera's [ImageAnalysis] stream and optional
  * high-resolution [ImageCapture] use case to [lifecycleOwner].
  */
-@OptIn(ExperimentalVideo::class)
 private suspend fun startCamera(
   context: Context,
   lifecycleOwner: LifecycleOwner,

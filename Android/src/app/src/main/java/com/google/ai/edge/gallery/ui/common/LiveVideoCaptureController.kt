@@ -17,7 +17,6 @@
 package com.google.ai.edge.gallery.ui.common
 
 import android.content.Context
-import androidx.camera.video.ExperimentalVideo
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Recording
 import androidx.camera.video.VideoCapture
@@ -30,7 +29,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** Controls a video use case already bound by [LiveCameraView]. Recordings contain video only. */
-@OptIn(ExperimentalVideo::class)
 class LiveVideoCaptureController internal constructor(
   private val context: Context,
   private val capture: VideoCapture<Recorder>,
