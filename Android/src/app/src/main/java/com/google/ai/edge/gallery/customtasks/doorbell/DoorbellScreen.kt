@@ -1,0 +1,427 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.ai.edge.gallery.customtasks.doorbell
+
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Bitmap
+import android.view.WindowManager
+import androidx.camera.core.CameraSelector
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedButton
+import com.google.ai.edge.gallery.customtasks.common.CustomTaskData
+import com.google.ai.edge.gallery.customtasks.doorbell.data.DoorbellEvent
+import com.google.ai.edge.gallery.customtasks.doorbell.viewmodels.DoorbellLanguage
+import com.google.ai.edge.gallery.customtasks.doorbell.viewmodels.DoorbellViewModel
+import androidx.core.content.FileProvider
+import com.google.ai.edge.gallery.ui.common.LiveCameraView
+import com.google.ai.edge.gallery.ui.common.LiveVideoCaptureController
+import com.google.ai.edge.gallery.ui.modelmanager.ModelManagerViewModel
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.google.mlkit.vision.common.InputImage
+import java.io.File
+import java.security.MessageDigest
+import java.text.DateFormat
+import java.util.Date
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@Composable
+fun DoorbellScreen(
+  data: CustomTaskData,
+  viewModel: DoorbellViewModel = hiltViewModel(),
+) {
+  val context = LocalContext.current
+  val activity = context as? Activity
+  val modelManagerViewModel: ModelManagerViewModel = data.modelManagerViewModel
+  val modelManagerState by modelManagerViewModel.uiState.collectAsStateWithLifecycle()
+  val model = modelManagerState.selectedModel
+  val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val events by viewModel.events.collectAsState(initial = emptyList())
+  val scope = rememberCoroutineScope()
+  var photoCapture by remember { mutableStateOf<(suspend () -> Bitmap?)?>(null) }
+  var videoCapture by remember { mutableStateOf<LiveVideoCaptureController?>(null) }
+  var faceDwellStart by remember { mutableStateOf(0L) }
+  val lastFaceAnalysis = remember { AtomicLong(0L) }
+  var wasTriggered by remember { mutableStateOf(false) }
+  var showEvents by remember { mutableStateOf(false) }
+  var showLanguageMenu by remember { mutableStateOf(false) }
+  var adminDialog by remember { mutableStateOf(false) }
+  var adminPin by remember { mutableStateOf("") }
+  var adminPinIsSetup by remember { mutableStateOf(false) }
+  var adminMessage by remember { mutableStateOf("") }
+  val pinPrefs = remember { context.getSharedPreferences("doorbell_kiosk", 0) }
+  val tapCounter = remember { AtomicLong(0L) }
+  val modelInitStatus by model.initStatusFlow.collectAsStateWithLifecycle()
+  var pinHash by remember { mutableStateOf(pinPrefs.getString("admin_pin_sha256", null)) }
+  fun relockKiosk() {
+    showEvents = false
+    data.setTopBarVisible(false)
+    data.setAppBarControlsDisabled(true)
+    if (activity != null) {
+      WindowCompat.setDecorFitsSystemWindows(activity.window, false)
+      WindowInsetsControllerCompat(activity.window, activity.window.decorView).apply {
+        systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        hide(WindowInsetsCompat.Type.systemBars())
+      }
+      runCatching { activity.startLockTask() }
+    }
+  }
+  val detector = remember {
+    FaceDetection.getClient(
+      FaceDetectorOptions.Builder()
+        .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+        .setMinFaceSize(0.08f)
+        .build()
+    )
+  }
+
+  LaunchedEffect(pinHash) {
+    if (pinHash == null) {
+      adminPinIsSetup = true
+      adminPin = ""
+      adminDialog = true
+    } else if (activity != null) {
+      runCatching { activity.startLockTask() }
+    }
+  }
+
+  DisposableEffect(activity) {
+    data.setTopBarVisible(false)
+    data.setAppBarControlsDisabled(true)
+    if (activity != null) {
+      activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      WindowCompat.setDecorFitsSystemWindows(activity.window, false)
+      WindowInsetsControllerCompat(activity.window, activity.window.decorView).apply {
+        systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        hide(WindowInsetsCompat.Type.systemBars())
+      }
+    }
+    onDispose {
+      viewModel.stop()
+      if (activity != null) {
+        runCatching { activity.stopLockTask() }
+        activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WindowInsetsControllerCompat(activity.window, activity.window.decorView)
+          .show(WindowInsetsCompat.Type.systemBars())
+      }
+      data.setAppBarControlsDisabled(false)
+      data.setTopBarVisible(true)
+      detector.close()
+    }
+  }
+
+  LaunchedEffect(model) {
+    viewModel.startListening(model)
+  }
+
+  LaunchedEffect(modelInitStatus) {
+    if (modelInitStatus is com.google.ai.edge.gallery.data.Model.InitializationStatus.Initialized) {
+      viewModel.onMainModelReady()
+    }
+  }
+
+  LaunchedEffect(
+    uiState.activeEventId,
+    uiState.visitorCaption,
+    uiState.assistantCaption,
+    uiState.isThinking,
+    uiState.isSpeaking,
+  ) {
+    val eventId = uiState.activeEventId ?: return@LaunchedEffect
+    if (uiState.isThinking || uiState.isSpeaking) return@LaunchedEffect
+    delay(10_000L)
+    val current = uiState.activeEventId
+    if (current == eventId && !uiState.isThinking && !uiState.isSpeaking) {
+      viewModel.onVideoFinalized(videoCapture?.stop()?.absolutePath)
+    }
+  }
+
+  Box(Modifier.fillMaxSize().background(Color.Black)) {
+    var latestFrame by remember { mutableStateOf<Bitmap?>(null) }
+    LiveCameraView(
+      modifier = Modifier.fillMaxSize(),
+      cameraSelector = CameraSelector.DEFAULT_FRONT_CAMERA,
+      preferredSize = 640,
+      photoCapturePreferredSize = 1600,
+      onPhotoCaptureProviderChanged = { photoCapture = it },
+      onVideoCaptureControllerChanged = { videoCapture = it },
+      enableImageAnalysis = true,
+      onBitmap = { bitmap, imageProxy ->
+        latestFrame = bitmap
+        viewModel.setLatestFrame(bitmap)
+        val now = System.currentTimeMillis()
+        val priorAnalysis = lastFaceAnalysis.get()
+        if (now - priorAnalysis >= 180L && lastFaceAnalysis.compareAndSet(priorAnalysis, now)) {
+          val image = InputImage.fromBitmap(bitmap, 0)
+          detector.process(image)
+            .addOnSuccessListener { faces ->
+              val face = faces.maxByOrNull { it.boundingBox.width() }
+              val close = face != null && face.boundingBox.width().toFloat() / bitmap.width >= 0.12f
+              if (!close) {
+                faceDwellStart = 0L
+                wasTriggered = false
+              } else if (!wasTriggered) {
+                if (faceDwellStart == 0L) faceDwellStart = now
+                if (now - faceDwellStart >= 700L) {
+                  if (modelInitStatus is com.google.ai.edge.gallery.data.Model.InitializationStatus.Initialized) {
+                    wasTriggered = true
+                    scope.launch {
+                    val dir = File(context.filesDir, "doorbell_events").apply { mkdirs() }
+                    val id = "visitor_${now}"
+                    val photo = File(dir, "${id}.jpg")
+                    val imageBitmap = photoCapture?.invoke() ?: latestFrame
+                    if (imageBitmap != null) {
+                      photo.outputStream().use {
+                        imageBitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)
+                      }
+                    }
+                    val video = File(dir, "${id}.mp4")
+                    val isRecording =
+                      try {
+                        videoCapture?.start(video) == true
+                      } catch (error: Exception) {
+                        video.delete()
+                        false
+                      }
+                    viewModel.onPersonDetected(
+                      photo.absolutePath,
+                      if (isRecording) video.absolutePath else "",
+                    )
+                    }
+                  } else {
+                    faceDwellStart = now
+                  }
+                }
+              }
+            }
+            .addOnCompleteListener { imageProxy.close() }
+        } else {
+          imageProxy.close()
+        }
+      },
+    )
+
+    // Header and language setting.
+    Row(
+      Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(18.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+      Text("DOORBELL", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      Box {
+        OutlinedButton(onClick = { showLanguageMenu = true }) { Text(uiState.language.displayName) }
+        DropdownMenu(expanded = showLanguageMenu, onDismissRequest = { showLanguageMenu = false }) {
+          DoorbellLanguage.entries.forEach { language ->
+            DropdownMenuItem(
+              text = { Text(language.displayName) },
+              onClick = { viewModel.setLanguage(language); showLanguageMenu = false },
+            )
+          }
+        }
+      }
+    }
+
+    Column(
+      Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      CaptionCard(label = "DOORBELL", text = uiState.assistantCaption)
+      CaptionCard(label = "VISITOR", text = uiState.visitorCaption)
+      Text(
+        text = when {
+          uiState.isThinking -> "Thinking…"
+          uiState.isSpeaking -> "Speaking · listening resumes after reply"
+          uiState.isListening -> "Listening for a visitor"
+          else -> uiState.error ?: "Waiting for a visitor"
+        },
+        color = Color.White.copy(alpha = 0.78f),
+        style = MaterialTheme.typography.labelLarge,
+        modifier = Modifier.fillMaxWidth(),
+        textAlign = TextAlign.Center,
+      )
+    }
+
+    // A hidden five-tap corner opens the PIN gate, following ai-doorbell's admin affordance.
+    Box(
+      Modifier.align(Alignment.TopEnd).size(72.dp).clickable {
+        if (tapCounter.incrementAndGet() % 5L == 0L) {
+          adminPinIsSetup = pinHash == null
+          adminPin = ""
+          adminMessage = ""
+          adminDialog = true
+        }
+      }
+    )
+  }
+
+  if (showEvents) {
+    AlertDialog(
+      onDismissRequest = { relockKiosk() },
+      title = { Text("Visitor events") },
+      text = {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          items(events, key = { it.id }) { event ->
+            EventRow(event = event, onDelete = { viewModel.deleteEvent(event) })
+          }
+        }
+      },
+      confirmButton = { TextButton(onClick = { relockKiosk() }) { Text("Done") } },
+    )
+  }
+
+  if (adminDialog) {
+    AlertDialog(
+      onDismissRequest = { if (pinHash != null) adminDialog = false },
+      title = { Text(if (adminPinIsSetup) "Set admin PIN" else "Admin PIN") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("Enter a 4-digit PIN to leave Doorbell kiosk mode.")
+          OutlinedTextField(value = adminPin, onValueChange = { adminPin = it.filter(Char::isDigit).take(4) }, label = { Text("4-digit PIN") })
+          if (adminMessage.isNotBlank()) Text(adminMessage, color = MaterialTheme.colorScheme.error)
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = {
+          if (adminPin.length != 4) {
+            adminMessage = "Enter four digits."
+          } else {
+            val hash = sha256(adminPin)
+            if (adminPinIsSetup) {
+              pinPrefs.edit().putString("admin_pin_sha256", hash).apply()
+              pinHash = hash
+              adminDialog = false
+            } else if (hash == pinHash) {
+              adminDialog = false
+              activity?.let { runCatching { it.stopLockTask() } }
+              data.setTopBarVisible(true)
+              data.setAppBarControlsDisabled(false)
+              showEvents = true
+            } else {
+              adminMessage = "That PIN did not match."
+            }
+          }
+        }) { Text("Unlock") }
+      },
+      dismissButton =
+        if (pinHash != null) {
+          { TextButton(onClick = { adminDialog = false }) { Text("Cancel") } }
+        } else {
+          null
+        },
+    )
+  }
+}
+
+@Composable
+private fun CaptionCard(label: String, text: String) {
+  if (text.isBlank()) return
+  Surface(color = Color.Black.copy(alpha = 0.72f), shape = RoundedCornerShape(18.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp)) {
+      Text(label, color = Color(0xFF9ED9FF), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+      Spacer(Modifier.height(2.dp))
+      Text(text, color = Color.White, style = MaterialTheme.typography.bodyLarge)
+    }
+  }
+}
+
+@Composable
+private fun EventRow(event: DoorbellEvent, onDelete: () -> Unit) {
+  val context = LocalContext.current
+  Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.weight(1f)) {
+      Text(DateFormat.getDateTimeInstance().format(Date(event.startedAtMillis)), style = MaterialTheme.typography.labelMedium)
+      Text(event.visitorTranscript.ifBlank { "Visitor detected" }, maxLines = 2, style = MaterialTheme.typography.bodyMedium)
+      if (event.assistantTranscript.isNotBlank()) {
+        Text(event.assistantTranscript, maxLines = 2, style = MaterialTheme.typography.bodySmall)
+      }
+      if (event.appearanceDescription.isNotBlank()) Text(event.appearanceDescription, style = MaterialTheme.typography.bodySmall)
+      Row {
+        event.photoPath?.let { path ->
+          TextButton(onClick = { openDoorbellMedia(context, path, "image/jpeg") }) { Text("Photo") }
+        }
+        event.videoPath?.takeIf { it.isNotBlank() }?.let { path ->
+          TextButton(onClick = { openDoorbellMedia(context, path, "video/mp4") }) { Text("Video") }
+        }
+      }
+    }
+    TextButton(onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "Delete event") }
+  }
+}
+
+private fun openDoorbellMedia(context: android.content.Context, path: String, mimeType: String) {
+  val file = File(path)
+  if (!file.exists()) return
+  val uri = FileProvider.getUriForFile(context, "${context.packageName}.doorbellfiles", file)
+  context.startActivity(
+    Intent(Intent.ACTION_VIEW).setDataAndType(uri, mimeType)
+      .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+  )
+}
+
+private fun sha256(value: String): String =
+  MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }

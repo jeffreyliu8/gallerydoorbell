@@ -35,6 +35,11 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.ExperimentalVideo
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.UseCase
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
@@ -126,6 +131,7 @@ fun LiveCameraView(
   preferredSize: Int = 500,
   photoCapturePreferredSize: Int? = null,
   onPhotoCaptureProviderChanged: ((suspend () -> Bitmap?)?) -> Unit = {},
+  onVideoCaptureControllerChanged: ((LiveVideoCaptureController?) -> Unit)? = null,
   onFocusPointControllerChanged: (((Offset?) -> Unit)?) -> Unit = {},
   @ImageAnalysis.OutputImageFormat
   outputImageFormat: Int = ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888,
@@ -172,11 +178,13 @@ fun LiveCameraView(
   val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
   // The photo capture function of the currently bound camera, or null if there is none.
   var photoCaptureProvider by remember { mutableStateOf<(suspend () -> Bitmap?)?>(null) }
+  var videoCaptureController by remember { mutableStateOf<LiveVideoCaptureController?>(null) }
   // The focus point controller of the currently bound camera, or null if there is none.
   var focusPointController by remember { mutableStateOf<((Offset?) -> Unit)?>(null) }
 
   val currentOnBitmap by rememberUpdatedState(onBitmap)
   val currentOnPhotoCaptureProviderChanged by rememberUpdatedState(onPhotoCaptureProviderChanged)
+  val currentOnVideoCaptureControllerChanged by rememberUpdatedState(onVideoCaptureControllerChanged)
   val currentOnFocusPointControllerChanged by rememberUpdatedState(onFocusPointControllerChanged)
   val currentIsPaused by rememberUpdatedState(isPaused)
   val currentRenderPreview by rememberUpdatedState(renderPreview)
@@ -196,6 +204,9 @@ fun LiveCameraView(
   // recomposition, which would otherwise never learn about an already bound camera.
   LaunchedEffect(photoCaptureProvider, onPhotoCaptureProviderChanged) {
     onPhotoCaptureProviderChanged(photoCaptureProvider)
+  }
+  LaunchedEffect(videoCaptureController, onVideoCaptureControllerChanged) {
+    onVideoCaptureControllerChanged?.invoke(videoCaptureController)
   }
   LaunchedEffect(focusPointController, onFocusPointControllerChanged) {
     onFocusPointControllerChanged(focusPointController)
@@ -218,6 +229,12 @@ fun LiveCameraView(
         preferredSize = preferredSize,
         photoCapturePreferredSize = photoCapturePreferredSize,
         onPhotoCaptureProviderChanged = { photoCaptureProvider = it },
+        onVideoCaptureControllerChanged =
+          if (currentOnVideoCaptureControllerChanged != null) {
+            { controller -> videoCaptureController = controller }
+          } else {
+            null
+          },
         onFocusPointControllerChanged = { focusPointController = it },
         outputImageFormat = outputImageFormat,
         cameraSelector = cameraSelector,
@@ -231,6 +248,7 @@ fun LiveCameraView(
 
   fun unbindCameraForDeniedPermission() {
     photoCaptureProvider = null
+    videoCaptureController = null
     focusPointController = null
     cameraProvider?.unbindAll()
     cameraProvider = null
@@ -301,6 +319,7 @@ fun LiveCameraView(
     onDispose {
       // Effects no longer run after disposal, so the callback is told directly.
       currentOnPhotoCaptureProviderChanged(null)
+      currentOnVideoCaptureControllerChanged?.invoke(null)
       currentOnFocusPointControllerChanged(null)
       cameraProvider?.unbindAll()
       cameraExecutor.shutdown()
@@ -361,6 +380,7 @@ fun LiveCameraView(
  * Asynchronously initializes and binds the camera's [ImageAnalysis] stream and optional
  * high-resolution [ImageCapture] use case to [lifecycleOwner].
  */
+@OptIn(ExperimentalVideo::class)
 private suspend fun startCamera(
   context: Context,
   lifecycleOwner: LifecycleOwner,
@@ -369,6 +389,7 @@ private suspend fun startCamera(
   preferredSize: Int,
   photoCapturePreferredSize: Int?,
   onPhotoCaptureProviderChanged: ((suspend () -> Bitmap?)?) -> Unit,
+  onVideoCaptureControllerChanged: ((LiveVideoCaptureController?) -> Unit)?,
   onFocusPointControllerChanged: (((Offset?) -> Unit)?) -> Unit,
   @ImageAnalysis.OutputImageFormat outputImageFormat: Int,
   cameraSelector: CameraSelector,
@@ -432,9 +453,18 @@ private suspend fun startCamera(
       .build()
   }
 
+  val videoCapture =
+    if (onVideoCaptureControllerChanged != null) {
+      VideoCapture.withOutput(
+        Recorder.Builder().setQualitySelector(QualitySelector.from(Quality.SD)).build()
+      )
+    } else {
+      null
+    }
+
   try {
     cameraProvider.unbindAll()
-    val useCases = listOfNotNull(preview, imageAnalysis, imageCapture).toTypedArray()
+    val useCases = listOfNotNull(preview, imageAnalysis, imageCapture, videoCapture).toTypedArray()
     val camera = cameraProvider.bindToLifecycle(lifecycleOwner, effectiveCameraSelector, *useCases)
     val targetRotation = imageAnalysis?.targetRotation ?: preview?.targetRotation ?: 0
     // The rotation of the frames, as ImageAnalysis reports it, until the first frame arrives.
@@ -444,6 +474,9 @@ private suspend fun startCamera(
         { capturePhoto(capture, cameraExecutor, effectiveCameraSelector) }
       }
     )
+    if (videoCapture != null) {
+      onVideoCaptureControllerChanged?.invoke(LiveVideoCaptureController(context, videoCapture))
+    }
     val meteringUseCase: UseCase? = imageAnalysis ?: preview
     onFocusPointControllerChanged { uprightPoint ->
       updateCameraFocusPoint(
@@ -457,6 +490,7 @@ private suspend fun startCamera(
   } catch (exc: Exception) {
     // unbindAll() above may already have unbound the previously bound camera.
     onPhotoCaptureProviderChanged(null)
+    onVideoCaptureControllerChanged?.invoke(null)
     onFocusPointControllerChanged(null)
     Log.e(TAG, "Failed to start camera", exc)
     Toast.makeText(context, R.string.camera_init_failed, Toast.LENGTH_LONG).show()
