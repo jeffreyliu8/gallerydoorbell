@@ -18,6 +18,7 @@ package com.google.ai.edge.gallery.customtasks.doorbell.viewmodels
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -44,6 +45,7 @@ import java.io.File
 import java.util.UUID
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
@@ -53,6 +55,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val TAG = "AGDoorbellVM"
@@ -60,12 +63,24 @@ private const val TAG = "AGDoorbellVM"
 data class DoorbellUiState(
   val language: DoorbellLanguage = DoorbellLanguage.ENGLISH,
   val activeEventId: String? = null,
+  val conversation: List<DoorbellChatMessage> = emptyList(),
   val visitorCaption: String = "",
   val assistantCaption: String = "",
   val isListening: Boolean = false,
   val isThinking: Boolean = false,
   val isSpeaking: Boolean = false,
   val error: String? = null,
+)
+
+enum class DoorbellSpeaker {
+  VISITOR,
+  DOORBELL,
+}
+
+data class DoorbellChatMessage(
+  val id: String = UUID.randomUUID().toString(),
+  val speaker: DoorbellSpeaker,
+  val text: String,
 )
 
 enum class DoorbellLanguage(val tag: String, val displayName: String) {
@@ -133,7 +148,7 @@ constructor(
     viewModelScope.launch { onVisitorUtterance(pending) }
   }
 
-  fun onPersonDetected(videoPath: String) {
+  fun onPersonDetected() {
     if (activeEvent != null) return
     viewModelScope.launch {
       val now = System.currentTimeMillis()
@@ -142,13 +157,22 @@ constructor(
           id = UUID.randomUUID().toString(),
           startedAtMillis = now,
           languageTag = language.tag,
-          videoPath = videoPath,
         )
       activeEvent = event
       lastVisitorWords = ""
       lastAssistantWords = ""
       eventDao.insert(event)
-      _uiState.value = _uiState.value.copy(activeEventId = event.id, error = null, isThinking = true)
+      _uiState.value =
+        _uiState.value.copy(
+          activeEventId = event.id,
+          conversation = emptyList(),
+          visitorCaption = "",
+          assistantCaption = "",
+          error = null,
+          isListening = false,
+          isThinking = true,
+          isSpeaking = false,
+        )
       asrServiceProvider.stopAll()
       try {
         currentModel?.runtimeHelper?.resetConversation(
@@ -207,8 +231,19 @@ constructor(
 
   fun deleteEvent(event: DoorbellEvent) {
     viewModelScope.launch {
-      listOfNotNull(event.photoPath, event.videoPath).forEach { path -> File(path).delete() }
+      withContext(Dispatchers.IO) {
+        listOfNotNull(event.photoPath, event.videoPath).forEach(::deleteStoredMedia)
+      }
       eventDao.delete(event)
+    }
+  }
+
+  private fun deleteStoredMedia(path: String) {
+    val uri = Uri.parse(path)
+    if (uri.scheme == "content") {
+      runCatching { context.contentResolver.delete(uri, null, null) }
+    } else {
+      File(path).delete()
     }
   }
 
@@ -295,6 +330,13 @@ constructor(
       return
     }
     markConversationActive()
+    _uiState.value =
+      _uiState.value.copy(
+        visitorCaption = transcript,
+        conversation =
+          _uiState.value.conversation +
+            DoorbellChatMessage(speaker = DoorbellSpeaker.VISITOR, text = transcript),
+      )
     val event = activeEvent
     if (event != null) {
       val combined = listOf(lastVisitorWords, transcript).filter { it.isNotBlank() }.joinToString("\n")
@@ -323,7 +365,15 @@ constructor(
         add(Content.Text("Visitor says: $prompt. Reply in ${language.displayName}. Keep it brief and welcoming."))
       }
       val reply = instance.requireConversation().sendMessage(Contents.of(contents)).toString().trim()
-      _uiState.value = _uiState.value.copy(assistantCaption = reply, isThinking = false, isSpeaking = true)
+      _uiState.value =
+        _uiState.value.copy(
+          assistantCaption = reply,
+          conversation =
+            _uiState.value.conversation +
+              DoorbellChatMessage(speaker = DoorbellSpeaker.DOORBELL, text = reply),
+          isThinking = false,
+          isSpeaking = true,
+        )
       val event = activeEvent
       if (event != null) {
         val combined = listOf(lastAssistantWords, reply).filter { it.isNotBlank() }.joinToString("\n")

@@ -17,13 +17,16 @@
 package com.google.ai.edge.gallery.ui.common
 
 import android.content.Context
-import androidx.camera.video.FileOutputOptions
+import android.content.ContentValues
+import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.camera.video.MediaStoreOutputOptions
 import androidx.camera.video.Recording
 import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.video.Recorder
 import androidx.core.content.ContextCompat
-import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,7 +34,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Controls a video use case already bound by [LiveCameraView]. Recordings contain video only. */
+/** Records video through MediaStore for shared-library visibility after a clip is finalized. */
 enum class LiveVideoRecordingState {
   IDLE,
   STARTING,
@@ -47,29 +50,63 @@ class LiveVideoCaptureController internal constructor(
 ) {
   private val mutex = Mutex()
   private var recording: Recording? = null
-  private var finalized: CompletableDeferred<File?>? = null
+  private var finalized: CompletableDeferred<Uri?>? = null
   private val _recordingState = MutableStateFlow(LiveVideoRecordingState.IDLE)
   val recordingState: StateFlow<LiveVideoRecordingState> = _recordingState.asStateFlow()
 
-  suspend fun start(file: File): Boolean = mutex.withLock {
+  suspend fun start(displayName: String): Boolean = mutex.withLock {
     if (recording != null) return@withLock false
-    file.parentFile?.mkdirs()
     _recordingState.value = LiveVideoRecordingState.STARTING
-    val result = CompletableDeferred<File?>()
+    val result = CompletableDeferred<Uri?>()
     finalized = result
     try {
+      val contentValues =
+        ContentValues().apply {
+          put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+          put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+          put(
+            MediaStore.MediaColumns.RELATIVE_PATH,
+            "${Environment.DIRECTORY_MOVIES}/Doorbell",
+          )
+          put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+      val outputOptions =
+        MediaStoreOutputOptions.Builder(
+            context.contentResolver,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+          )
+          .setContentValues(contentValues)
+          .build()
       recording =
         capture.output
-          .prepareRecording(context, FileOutputOptions.Builder(file).build())
+          .prepareRecording(context, outputOptions)
           .start(ContextCompat.getMainExecutor(context)) { event ->
             when (event) {
               is VideoRecordEvent.Start -> _recordingState.value = LiveVideoRecordingState.RECORDING
               is VideoRecordEvent.Finalize -> {
-                val savedFile = if (event.hasError()) null else file
+                val outputUri = event.outputResults.outputUri.takeUnless { it == Uri.EMPTY }
+                val savedUri =
+                  if (event.hasError() || outputUri == null) {
+                    null
+                  } else {
+                    val published =
+                      runCatching {
+                        context.contentResolver.update(
+                          outputUri,
+                          ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+                          null,
+                          null,
+                        ) > 0
+                      }.getOrDefault(false)
+                    if (published) outputUri else null
+                  }
+                if (savedUri == null && outputUri != null) {
+                  runCatching { context.contentResolver.delete(outputUri, null, null) }
+                }
                 _recordingState.value =
-                  if (savedFile == null) LiveVideoRecordingState.FAILED
+                  if (savedUri == null) LiveVideoRecordingState.FAILED
                   else LiveVideoRecordingState.SAVED
-                result.complete(savedFile)
+                result.complete(savedUri)
                 recording = null
               }
             }
@@ -82,7 +119,7 @@ class LiveVideoCaptureController internal constructor(
     }
   }
 
-  suspend fun stop(): File? {
+  suspend fun stop(): Uri? {
     val (active, result) = mutex.withLock { recording to finalized }
     if (active == null || result == null) return null
     _recordingState.value = LiveVideoRecordingState.STOPPING

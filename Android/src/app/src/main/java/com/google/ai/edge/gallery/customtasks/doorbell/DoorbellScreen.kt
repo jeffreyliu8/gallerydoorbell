@@ -26,21 +26,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.outlined.Doorbell
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -74,12 +74,16 @@ import androidx.compose.material3.OutlinedButton
 import com.google.ai.edge.gallery.customtasks.common.CustomTaskData
 import com.google.ai.edge.gallery.customtasks.doorbell.data.DoorbellEvent
 import com.google.ai.edge.gallery.customtasks.doorbell.viewmodels.DoorbellLanguage
+import com.google.ai.edge.gallery.customtasks.doorbell.viewmodels.DoorbellChatMessage
+import com.google.ai.edge.gallery.customtasks.doorbell.viewmodels.DoorbellSpeaker
 import com.google.ai.edge.gallery.customtasks.doorbell.viewmodels.DoorbellViewModel
 import androidx.core.content.FileProvider
 import com.google.ai.edge.gallery.ui.common.LiveCameraView
 import com.google.ai.edge.gallery.ui.common.LiveVideoCaptureController
 import com.google.ai.edge.gallery.ui.common.LiveVideoRecordingState
 import com.google.ai.edge.gallery.ui.modelmanager.ModelManagerViewModel
+import com.google.ai.edge.gallery.ui.common.ConfigTab
+import com.google.ai.edge.gallery.ui.common.TaskConfigDialog
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.common.InputImage
@@ -112,18 +116,30 @@ fun DoorbellScreen(
   var wasTriggered by remember { mutableStateOf(false) }
   var showEvents by remember { mutableStateOf(false) }
   var showLanguageMenu by remember { mutableStateOf(false) }
+  var showConfigureSettings by remember { mutableStateOf(false) }
   var adminDialog by remember { mutableStateOf(false) }
   var adminPin by remember { mutableStateOf("") }
   var adminPinIsSetup by remember { mutableStateOf(false) }
   var adminMessage by remember { mutableStateOf("") }
   val pinPrefs = remember { context.getSharedPreferences("doorbell_kiosk", 0) }
   val tapCounter = remember { AtomicLong(0L) }
+  val chatListState = rememberLazyListState()
   val modelInitStatus by model.initStatusFlow.collectAsStateWithLifecycle()
   val recordingStateFlow =
     remember(videoCapture) {
       videoCapture?.recordingState ?: MutableStateFlow(LiveVideoRecordingState.IDLE)
     }
   val recordingState by recordingStateFlow.collectAsStateWithLifecycle()
+  val hasVisitorDraft =
+    uiState.visitorCaption.isNotBlank() &&
+      uiState.conversation.lastOrNull()?.let {
+        it.speaker == DoorbellSpeaker.VISITOR && it.text == uiState.visitorCaption
+      } != true
+
+  LaunchedEffect(uiState.conversation.size, uiState.visitorCaption) {
+    val itemCount = uiState.conversation.size + if (hasVisitorDraft) 1 else 0
+    if (itemCount > 0) chatListState.animateScrollToItem(itemCount - 1)
+  }
   var pinHash by remember { mutableStateOf(pinPrefs.getString("admin_pin_sha256", null)) }
   fun relockKiosk() {
     showEvents = false
@@ -204,7 +220,7 @@ fun DoorbellScreen(
     delay(10_000L)
     val current = uiState.activeEventId
     if (current == eventId && !uiState.isThinking && !uiState.isSpeaking) {
-      viewModel.onVideoFinalized(videoCapture?.stop()?.absolutePath)
+      viewModel.onVideoFinalized(videoCapture?.stop()?.toString())
     }
   }
 
@@ -239,17 +255,9 @@ fun DoorbellScreen(
                     if (modelInitStatus is com.google.ai.edge.gallery.data.Model.InitializationStatus.Initialized) {
                       wasTriggered = true
                       scope.launch {
-                        val dir = File(context.filesDir, "doorbell_events").apply { mkdirs() }
-                        val id = "visitor_${now}"
-                        val video = File(dir, "${id}.mp4")
-                        val isRecording =
-                          try {
-                            videoCapture?.start(video) == true
-                          } catch (error: Exception) {
-                            video.delete()
-                            false
-                          }
-                        viewModel.onPersonDetected(if (isRecording) video.absolutePath else "")
+                        val displayName = "Doorbell_${now}.mp4"
+                        runCatching { videoCapture?.start(displayName) }
+                        viewModel.onPersonDetected()
                       }
                     } else {
                       faceDwellStart = now
@@ -265,18 +273,44 @@ fun DoorbellScreen(
       },
     )
 
-    Column(
-      modifier = Modifier.align(Alignment.Center),
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      Icon(
-        imageVector = Icons.Outlined.Doorbell,
-        contentDescription = null,
-        tint = Color(0xFFFFC857),
-        modifier = Modifier.size(68.dp),
-      )
-      Text("Ready for visitors", color = Color.White.copy(alpha = 0.78f))
+    if (uiState.conversation.isEmpty() && !hasVisitorDraft) {
+      Column(
+        modifier = Modifier.align(Alignment.Center),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.Doorbell,
+          contentDescription = null,
+          tint = Color(0xFFFFC857),
+          modifier = Modifier.size(68.dp),
+        )
+        Text("Ready for visitors", color = Color.White.copy(alpha = 0.78f))
+      }
+    } else {
+      LazyColumn(
+        state = chatListState,
+        modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter)
+          .padding(top = 82.dp, bottom = 142.dp, start = 18.dp, end = 18.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        items(uiState.conversation, key = { it.id }) { message ->
+          DoorbellChatBubble(message)
+        }
+        if (hasVisitorDraft) {
+          item(key = "visitor-live-caption") {
+            DoorbellChatBubble(
+              message = DoorbellChatMessage(
+                id = "visitor-live-caption",
+                speaker = DoorbellSpeaker.VISITOR,
+                text = uiState.visitorCaption,
+              ),
+              live = true,
+            )
+          }
+        }
+      }
     }
 
     // Header and language setting.
@@ -286,6 +320,12 @@ fun DoorbellScreen(
       horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
       Text("DOORBELL", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      IconButton(
+        onClick = { showConfigureSettings = true },
+        enabled = modelInitStatus is com.google.ai.edge.gallery.data.Model.InitializationStatus.Initialized,
+      ) {
+        Icon(Icons.Rounded.Tune, contentDescription = "Configure settings", tint = Color.White)
+      }
       Box {
         OutlinedButton(onClick = { showLanguageMenu = true }) { Text(uiState.language.displayName) }
         DropdownMenu(expanded = showLanguageMenu, onDismissRequest = { showLanguageMenu = false }) {
@@ -304,8 +344,6 @@ fun DoorbellScreen(
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       RecordingIndicator(recordingState)
-      CaptionCard(label = "DOORBELL", text = uiState.assistantCaption)
-      CaptionCard(label = "VISITOR", text = uiState.visitorCaption)
       Text(
         text = when {
           recordingState == LiveVideoRecordingState.STARTING -> "Starting visitor video…"
@@ -336,6 +374,19 @@ fun DoorbellScreen(
         }
       }
     )
+  }
+
+  if (showConfigureSettings) {
+    val task = modelManagerViewModel.getTaskById(com.google.ai.edge.gallery.data.BuiltInTaskId.LLM_DOORBELL)
+    if (task != null) {
+      TaskConfigDialog(
+        task = task,
+        model = model,
+        modelManagerViewModel = modelManagerViewModel,
+        initialTab = ConfigTab.AUDIO,
+        onDismissed = { showConfigureSettings = false },
+      )
+    }
   }
 
   if (showEvents) {
@@ -421,13 +472,31 @@ private fun RecordingIndicator(state: LiveVideoRecordingState) {
 }
 
 @Composable
-private fun CaptionCard(label: String, text: String) {
-  if (text.isBlank()) return
-  Surface(color = Color.Black.copy(alpha = 0.72f), shape = RoundedCornerShape(18.dp)) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp)) {
-      Text(label, color = Color(0xFF9ED9FF), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-      Spacer(Modifier.height(2.dp))
-      Text(text, color = Color.White, style = MaterialTheme.typography.bodyLarge)
+private fun DoorbellChatBubble(message: DoorbellChatMessage, live: Boolean = false) {
+  val isDoorbell = message.speaker == DoorbellSpeaker.DOORBELL
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = if (isDoorbell) Arrangement.End else Arrangement.Start,
+  ) {
+    Surface(
+      modifier = Modifier.fillMaxWidth(0.82f),
+      color = if (isDoorbell) Color(0xFF173A55) else Color(0xFF292929),
+      shape = RoundedCornerShape(
+        topStart = 18.dp,
+        topEnd = 18.dp,
+        bottomEnd = if (isDoorbell) 4.dp else 18.dp,
+        bottomStart = if (isDoorbell) 18.dp else 4.dp,
+      ),
+    ) {
+      Column(Modifier.padding(horizontal = 15.dp, vertical = 11.dp)) {
+        Text(
+          text = if (isDoorbell) "DOORBELL" else if (live) "VISITOR · LISTENING" else "VISITOR",
+          color = if (isDoorbell) Color(0xFF9ED9FF) else Color(0xFFFFD27A),
+          style = MaterialTheme.typography.labelSmall,
+          fontWeight = FontWeight.Bold,
+        )
+        Text(message.text, color = Color.White, style = MaterialTheme.typography.bodyLarge)
+      }
     }
   }
 }
@@ -454,9 +523,15 @@ private fun EventRow(event: DoorbellEvent, onDelete: () -> Unit) {
 }
 
 private fun openDoorbellMedia(context: android.content.Context, path: String, mimeType: String) {
-  val file = File(path)
-  if (!file.exists()) return
-  val uri = FileProvider.getUriForFile(context, "${context.packageName}.doorbellfiles", file)
+  val storedUri = android.net.Uri.parse(path)
+  val uri =
+    if (storedUri.scheme == "content") {
+      storedUri
+    } else {
+      val file = File(path)
+      if (!file.exists()) return
+      FileProvider.getUriForFile(context, "${context.packageName}.doorbellfiles", file)
+    }
   context.startActivity(
     Intent(Intent.ACTION_VIEW).setDataAndType(uri, mimeType)
       .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
