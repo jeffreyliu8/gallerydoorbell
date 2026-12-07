@@ -20,6 +20,7 @@ import android.Manifest
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.os.SystemClock
 import android.util.Log
 import android.util.Size
 import android.widget.Toast
@@ -35,6 +36,10 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.VideoCapture
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.UseCase
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
@@ -76,6 +81,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -118,6 +124,8 @@ private const val FOCUS_AUTO_CANCEL_DURATION_SECONDS = 5L
  * @param enableImageAnalysis When `true`, binds CameraX [ImageAnalysis] and delivers each frame to
  *   [onBitmap]. When `false`, skips [ImageAnalysis] completely and renders [renderPreview] via a
  *   hardware CameraX [PreviewView] (zero-copy GPU surface, no per-frame CPU bitmap conversion).
+ * @param minimumAnalysisFrameIntervalMillis Minimum elapsed time between analyzed frames. Frames
+ *   arriving sooner are dropped before conversion to a [Bitmap].
  */
 @Composable
 fun LiveCameraView(
@@ -126,6 +134,7 @@ fun LiveCameraView(
   preferredSize: Int = 500,
   photoCapturePreferredSize: Int? = null,
   onPhotoCaptureProviderChanged: ((suspend () -> Bitmap?)?) -> Unit = {},
+  onVideoCaptureControllerChanged: ((LiveVideoCaptureController?) -> Unit)? = null,
   onFocusPointControllerChanged: (((Offset?) -> Unit)?) -> Unit = {},
   @ImageAnalysis.OutputImageFormat
   outputImageFormat: Int = ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888,
@@ -136,6 +145,7 @@ fun LiveCameraView(
   fallBackToAvailableCamera: Boolean = false,
   skipFramesWhilePaused: Boolean = false,
   enableImageAnalysis: Boolean = true,
+  minimumAnalysisFrameIntervalMillis: Long = 0L,
   onPermissionDeniedChanged: (Boolean) -> Unit = {},
   permissionDeniedContent: (@Composable () -> Unit)? = null,
 ) {
@@ -172,11 +182,13 @@ fun LiveCameraView(
   val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
   // The photo capture function of the currently bound camera, or null if there is none.
   var photoCaptureProvider by remember { mutableStateOf<(suspend () -> Bitmap?)?>(null) }
+  var videoCaptureController by remember { mutableStateOf<LiveVideoCaptureController?>(null) }
   // The focus point controller of the currently bound camera, or null if there is none.
   var focusPointController by remember { mutableStateOf<((Offset?) -> Unit)?>(null) }
 
   val currentOnBitmap by rememberUpdatedState(onBitmap)
   val currentOnPhotoCaptureProviderChanged by rememberUpdatedState(onPhotoCaptureProviderChanged)
+  val currentOnVideoCaptureControllerChanged by rememberUpdatedState(onVideoCaptureControllerChanged)
   val currentOnFocusPointControllerChanged by rememberUpdatedState(onFocusPointControllerChanged)
   val currentIsPaused by rememberUpdatedState(isPaused)
   val currentRenderPreview by rememberUpdatedState(renderPreview)
@@ -196,6 +208,9 @@ fun LiveCameraView(
   // recomposition, which would otherwise never learn about an already bound camera.
   LaunchedEffect(photoCaptureProvider, onPhotoCaptureProviderChanged) {
     onPhotoCaptureProviderChanged(photoCaptureProvider)
+  }
+  LaunchedEffect(videoCaptureController, onVideoCaptureControllerChanged) {
+    onVideoCaptureControllerChanged?.invoke(videoCaptureController)
   }
   LaunchedEffect(focusPointController, onFocusPointControllerChanged) {
     onFocusPointControllerChanged(focusPointController)
@@ -218,11 +233,18 @@ fun LiveCameraView(
         preferredSize = preferredSize,
         photoCapturePreferredSize = photoCapturePreferredSize,
         onPhotoCaptureProviderChanged = { photoCaptureProvider = it },
+        onVideoCaptureControllerChanged =
+          if (currentOnVideoCaptureControllerChanged != null) {
+            { controller -> videoCaptureController = controller }
+          } else {
+            null
+          },
         onFocusPointControllerChanged = { focusPointController = it },
         outputImageFormat = outputImageFormat,
         cameraSelector = cameraSelector,
         fallBackToAvailableCamera = fallBackToAvailableCamera,
         enableImageAnalysis = enableImageAnalysis,
+        minimumAnalysisFrameIntervalMillis = minimumAnalysisFrameIntervalMillis,
         previewSurfaceProvider = previewView?.surfaceProvider,
         shouldSkipFrame = { currentSkipFramesWhilePaused && currentIsPaused },
         onError = currentOnError,
@@ -231,6 +253,7 @@ fun LiveCameraView(
 
   fun unbindCameraForDeniedPermission() {
     photoCaptureProvider = null
+    videoCaptureController = null
     focusPointController = null
     cameraProvider?.unbindAll()
     cameraProvider = null
@@ -274,6 +297,7 @@ fun LiveCameraView(
     outputImageFormat,
     fallBackToAvailableCamera,
     enableImageAnalysis,
+    minimumAnalysisFrameIntervalMillis,
     previewView,
     isPermissionGranted,
   ) {
@@ -301,6 +325,7 @@ fun LiveCameraView(
     onDispose {
       // Effects no longer run after disposal, so the callback is told directly.
       currentOnPhotoCaptureProviderChanged(null)
+      currentOnVideoCaptureControllerChanged?.invoke(null)
       currentOnFocusPointControllerChanged(null)
       cameraProvider?.unbindAll()
       cameraExecutor.shutdown()
@@ -369,11 +394,13 @@ private suspend fun startCamera(
   preferredSize: Int,
   photoCapturePreferredSize: Int?,
   onPhotoCaptureProviderChanged: ((suspend () -> Bitmap?)?) -> Unit,
+  onVideoCaptureControllerChanged: ((LiveVideoCaptureController?) -> Unit)?,
   onFocusPointControllerChanged: (((Offset?) -> Unit)?) -> Unit,
   @ImageAnalysis.OutputImageFormat outputImageFormat: Int,
   cameraSelector: CameraSelector,
   fallBackToAvailableCamera: Boolean,
   enableImageAnalysis: Boolean,
+  minimumAnalysisFrameIntervalMillis: Long,
   previewSurfaceProvider: Preview.SurfaceProvider?,
   shouldSkipFrame: () -> Boolean,
   onError: (() -> Unit)? = null,
@@ -388,6 +415,7 @@ private suspend fun startCamera(
     }
 
   val frameRotationDegrees = AtomicInteger(0)
+  val lastDecodedFrameAtMillis = AtomicLong(0L)
 
   val preview = previewSurfaceProvider?.let { surfaceProvider ->
     Preview.Builder().setResolutionSelector(buildResolutionSelector(preferredSize)).build().also {
@@ -405,11 +433,18 @@ private suspend fun startCamera(
         .also {
           it.setAnalyzer(cameraExecutor) { imageProxy ->
             frameRotationDegrees.set(imageProxy.imageInfo.rotationDegrees)
+            val nowMillis = SystemClock.elapsedRealtime()
             // When paused (e.g. during LLM inference), avoid any bitmap decoding or CPU overhead.
-            if (shouldSkipFrame()) {
+            val lastDecodedAt = lastDecodedFrameAtMillis.get()
+            if (
+              shouldSkipFrame() ||
+                (minimumAnalysisFrameIntervalMillis > 0L &&
+                  nowMillis - lastDecodedAt < minimumAnalysisFrameIntervalMillis)
+            ) {
               imageProxy.close()
               return@setAnalyzer
             }
+            lastDecodedFrameAtMillis.set(nowMillis)
 
             val bitmap = imageProxyToUprightBitmapOrNull(imageProxy, effectiveCameraSelector)
             if (bitmap == null) {
@@ -432,9 +467,18 @@ private suspend fun startCamera(
       .build()
   }
 
+  val videoCapture =
+    if (onVideoCaptureControllerChanged != null) {
+      VideoCapture.withOutput(
+        Recorder.Builder().setQualitySelector(QualitySelector.from(Quality.SD)).build()
+      )
+    } else {
+      null
+    }
+
   try {
     cameraProvider.unbindAll()
-    val useCases = listOfNotNull(preview, imageAnalysis, imageCapture).toTypedArray()
+    val useCases = listOfNotNull(preview, imageAnalysis, imageCapture, videoCapture).toTypedArray()
     val camera = cameraProvider.bindToLifecycle(lifecycleOwner, effectiveCameraSelector, *useCases)
     val targetRotation = imageAnalysis?.targetRotation ?: preview?.targetRotation ?: 0
     // The rotation of the frames, as ImageAnalysis reports it, until the first frame arrives.
@@ -444,6 +488,9 @@ private suspend fun startCamera(
         { capturePhoto(capture, cameraExecutor, effectiveCameraSelector) }
       }
     )
+    if (videoCapture != null) {
+      onVideoCaptureControllerChanged?.invoke(LiveVideoCaptureController(context, videoCapture))
+    }
     val meteringUseCase: UseCase? = imageAnalysis ?: preview
     onFocusPointControllerChanged { uprightPoint ->
       updateCameraFocusPoint(
@@ -457,6 +504,7 @@ private suspend fun startCamera(
   } catch (exc: Exception) {
     // unbindAll() above may already have unbound the previously bound camera.
     onPhotoCaptureProviderChanged(null)
+    onVideoCaptureControllerChanged?.invoke(null)
     onFocusPointControllerChanged(null)
     Log.e(TAG, "Failed to start camera", exc)
     Toast.makeText(context, R.string.camera_init_failed, Toast.LENGTH_LONG).show()

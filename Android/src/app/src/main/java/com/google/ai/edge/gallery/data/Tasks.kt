@@ -212,6 +212,7 @@ object BuiltInTaskId {
   const val SMART_ALBUM = "smart_album"
   const val VIDEO_MOMENT_FINDER = "video_moment_finder"
   const val LLM_XR_LANGUAGE_TEACHER = "llm_xr_language_teacher"
+  const val LLM_DOORBELL = "llm_doorbell"
 }
 
 private val allLegacyTaskIds: Set<String> =
@@ -230,6 +231,7 @@ private val speechInputTaskIds: Set<String> =
     BuiltInTaskId.LLM_ASK_IMAGE,
     BuiltInTaskId.LLM_ASK_AUDIO,
     BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER,
+    BuiltInTaskId.LLM_DOORBELL,
     BuiltInTaskId.LLM_AGENT_CHAT,
     BuiltInTaskId.LLM_TEST,
     BuiltInTaskId.LLM_TINY_GARDEN,
@@ -242,6 +244,7 @@ private val readAloudTaskIds: Set<String> =
     BuiltInTaskId.LLM_ASK_IMAGE,
     BuiltInTaskId.LLM_ASK_AUDIO,
     BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER,
+    BuiltInTaskId.LLM_DOORBELL,
     BuiltInTaskId.LLM_AGENT_CHAT,
   )
 

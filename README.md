@@ -37,6 +37,7 @@ For users without Google Play access, install the apk from the [**latest release
 * **AI Chat with ASR & TTS**: Talk to your model instead of typing. Tap the mic button to dictate your message with on-device speech recognition, and tap the speaker on any reply (or turn on auto-play) to hear it read aloud. Choose your speech recognition and text-to-speech engines, voices, and languages in the chat's Audio settings.
 
 * **XR Language Teacher**: Learn a new language from the world around you. Point your camera at an object and ask about it by image, voice, or text. Your AI teacher answers in the language you're learning, reads the answer aloud, and turns key words into vocabulary cards you can save and study later. Use it on your phone, or hands-free with supported Android XR glasses.
+* **Doorbell**: Turn the phone into a front-desk receptionist kiosk. It greets detected visitors, listens and replies in English or Traditional Chinese, and saves visitor transcripts, photos, and video clips locally until you delete them.
 
 * **Instant Media Search**: Explore your photo library (or built-in sample media) with fast, search-as-you-type natural language queries and image-to-image similarity matching—with zero cloud roundtrips.
 

@@ -72,6 +72,12 @@ data class ModelSelectionSection(
  * @property sections The sections, in display order.
  * @property hideSystemSpeechDefaults Whether to hide the System speech recognition and
  *   text-to-speech defaults from the task's settings.
+ * @property forceModelAvailability Whether this task can select models despite device memory and
+ *   device availability checks. Selecting an incompatible model can still fail when it downloads
+ *   or initializes.
+ * @property ignoreDeviceMemoryCheck Whether this task allows selecting and downloading models even
+ *   when their declared minimum memory exceeds the device's memory. Model initialization can still
+ *   fail on devices that cannot hold the model in memory.
  * @property speechLanguageOverlap For tasks that need their speech recognition and text-to-speech
  *   models to share a language: compares the BCP-47 tags each selected speech model supports (an
  *   empty list means a model doesn't restrict its languages). When set, the screen's summary sheet
@@ -81,6 +87,9 @@ data class ModelSelectionSection(
 data class ModelSelectionConfig(
   val sections: List<ModelSelectionSection>,
   val hideSystemSpeechDefaults: Boolean = false,
+  val ignoreDeviceMemoryCheck: Boolean = false,
+  /** Shows and allows selecting models even when this device reports them unavailable. */
+  val forceModelAvailability: Boolean = false,
   val speechLanguageOverlap:
     ((asrLanguageTags: List<String>, ttsLanguageTags: List<String>) -> SpeechLanguageOverlap)? =
     null,
