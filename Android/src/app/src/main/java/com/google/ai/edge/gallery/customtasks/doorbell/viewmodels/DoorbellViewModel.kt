@@ -332,7 +332,9 @@ constructor(
     markConversationActive()
     _uiState.value =
       _uiState.value.copy(
-        visitorCaption = transcript,
+        // The final transcript now lives in the conversation list. Clear the interim caption so
+        // it cannot reappear as a second visitor bubble after the assistant reply is appended.
+        visitorCaption = "",
         conversation =
           _uiState.value.conversation +
             DoorbellChatMessage(speaker = DoorbellSpeaker.VISITOR, text = transcript),
