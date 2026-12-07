@@ -75,6 +75,7 @@ import com.google.ai.edge.gallery.analytics.GalleryAnalyticsLogger
 import com.google.ai.edge.gallery.customtasks.common.CustomTaskData
 import com.google.ai.edge.gallery.customtasks.common.CustomTaskDataForBuiltinTask
 import com.google.ai.edge.gallery.data.DeepLinkSource
+import com.google.ai.edge.gallery.data.BuiltInTaskId
 import com.google.ai.edge.gallery.data.GalleryDeepLink
 import com.google.ai.edge.gallery.data.GalleryDeepLinkTarget
 import com.google.ai.edge.gallery.data.Model
@@ -275,6 +276,7 @@ fun GalleryNavHost(
             config = selectionConfig,
             modelManagerViewModel = modelManagerViewModel,
             enableAnimation = enableModelListAnimation,
+            showDoorbellLanguageSetting = it.id == BuiltInTaskId.LLM_DOORBELL,
             navigateUp = {
               enableHomeScreenAnimation = false
               navController.navigateUp()
