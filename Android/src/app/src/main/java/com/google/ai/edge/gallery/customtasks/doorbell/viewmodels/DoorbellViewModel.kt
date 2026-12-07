@@ -95,9 +95,13 @@ data class DoorbellChatMessage(
   val text: String,
 )
 
-enum class DoorbellLanguage(val tag: String, val displayName: String) {
-  ENGLISH("en-US", "English"),
-  TRADITIONAL_CHINESE("zh-TW", "繁體中文"),
+enum class DoorbellLanguage(
+  val tag: String,
+  val asrLanguageTag: String,
+  val displayName: String,
+) {
+  ENGLISH("en-US", "en-US", "English"),
+  TRADITIONAL_CHINESE("zh-TW", "cmn-Hant-TW", "繁體中文"),
 }
 
 @HiltViewModel
@@ -302,7 +306,7 @@ constructor(
           val settings =
             AsrSessionSettings(
               modelId = asrSettingsRepository.selectedModelId.value,
-              languageCode = language.tag,
+              languageCode = language.asrLanguageTag,
               showInterimResults = true,
             )
           val service = asrServiceProvider.prepareActiveService(settings)
