@@ -30,6 +30,7 @@ import com.google.ai.edge.gallery.BuildConfig
 import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.common.ProjectConfig
 import com.google.ai.edge.gallery.common.SystemPromptHelper
+import com.google.ai.edge.gallery.common.JsonObjAndTextContent
 import com.google.ai.edge.gallery.common.getJsonResponse
 import com.google.ai.edge.gallery.common.getModelStorageDir
 import com.google.ai.edge.gallery.common.resolveEffectiveSoc
@@ -2450,10 +2451,19 @@ constructor(
 
         if (modelAllowlist == null) {
           // Load from github.
-          var version = BuildConfig.VERSION_NAME.replace(".", "_")
-          val url = getAllowlistUrl(version)
-          Log.d(TAG, "Loading model allowlist from internet. Url: $url")
-          val data = getJsonResponse<ModelAllowlist>(url = url)
+          val version = BuildConfig.VERSION_NAME.replace(".", "_")
+          var data: JsonObjAndTextContent<ModelAllowlist>? = null
+          for (allowlistVersion in listOf(version) + previousAllowlistVersions(version)) {
+            val url = getAllowlistUrl(allowlistVersion)
+            Log.d(TAG, "Loading model allowlist from internet. Url: $url")
+            data = getJsonResponse<ModelAllowlist>(url = url)
+            if (data?.jsonObj != null) {
+              if (allowlistVersion != version) {
+                Log.w(TAG, "Using model allowlist $allowlistVersion for app version $version")
+              }
+              break
+            }
+          }
           modelAllowlist = data?.jsonObj
 
           if (modelAllowlist == null) {
@@ -2906,6 +2916,15 @@ constructor(
 
 private fun getAllowlistUrl(version: String): String {
   return "$ALLOWLIST_BASE_URL/${version}.json"
+}
+
+private fun previousAllowlistVersions(version: String): List<String> {
+  val parts = version.split('_')
+  if (parts.size != 3) return emptyList()
+  val major = parts[0].toIntOrNull() ?: return emptyList()
+  val minor = parts[1].toIntOrNull() ?: return emptyList()
+  val patch = parts[2].toIntOrNull() ?: return emptyList()
+  return (patch - 1 downTo 1).map { "${major}_${minor}_${it}" }
 }
 
 /**
