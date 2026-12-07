@@ -101,7 +101,15 @@ enum class DoorbellLanguage(
   val displayName: String,
 ) {
   ENGLISH("en-US", "en-US", "English"),
-  TRADITIONAL_CHINESE("zh-TW", "cmn-Hant-TW", "繁體中文"),
+  TRADITIONAL_CHINESE("zh-TW", "cmn-Hant-TW", "繁體中文");
+
+  companion object {
+    const val PREFERENCES_NAME = "doorbell_preferences"
+    const val LANGUAGE_PREFERENCE_KEY = "language"
+
+    fun fromTag(tag: String?): DoorbellLanguage =
+      entries.firstOrNull { it.tag == tag } ?: ENGLISH
+  }
 }
 
 @HiltViewModel
@@ -130,12 +138,10 @@ constructor(
   private var pendingVisitorTranscript: String? = null
   private var isMainModelReady = false
   private var language =
-    if (context.getSharedPreferences("doorbell_preferences", Context.MODE_PRIVATE)
-        .getString("language", "en-US") == "zh-TW") {
-      DoorbellLanguage.TRADITIONAL_CHINESE
-    } else {
-      DoorbellLanguage.ENGLISH
-    }
+    DoorbellLanguage.fromTag(
+      context.getSharedPreferences(DoorbellLanguage.PREFERENCES_NAME, Context.MODE_PRIVATE)
+        .getString(DoorbellLanguage.LANGUAGE_PREFERENCE_KEY, null)
+    )
 
   init {
     _uiState.value = _uiState.value.copy(language = language)
@@ -157,8 +163,8 @@ constructor(
 
   fun setLanguage(language: DoorbellLanguage) {
     this.language = language
-    context.getSharedPreferences("doorbell_preferences", Context.MODE_PRIVATE)
-      .edit().putString("language", language.tag).apply()
+    context.getSharedPreferences(DoorbellLanguage.PREFERENCES_NAME, Context.MODE_PRIVATE)
+      .edit().putString(DoorbellLanguage.LANGUAGE_PREFERENCE_KEY, language.tag).apply()
     _uiState.value = _uiState.value.copy(language = language)
   }
 
