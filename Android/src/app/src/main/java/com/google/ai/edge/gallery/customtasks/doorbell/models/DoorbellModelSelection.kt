@@ -90,6 +90,7 @@ val DOORBELL_MODEL_SELECTION_CONFIG =
         ),
       ),
     hideSystemSpeechDefaults = true,
+    ignoreDeviceMemoryCheck = true,
     speechLanguageOverlap = { asr, tts ->
       SpeechLanguageOverlap(
         listOf("en-US", "zh-TW").filter { tag ->
