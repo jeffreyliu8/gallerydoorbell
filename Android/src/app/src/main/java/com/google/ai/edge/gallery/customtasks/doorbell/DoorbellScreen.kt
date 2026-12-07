@@ -366,7 +366,7 @@ fun DoorbellScreen(
           recordingState == LiveVideoRecordingState.STOPPING -> "Saving visitor video…"
           recordingState == LiveVideoRecordingState.SAVED -> "Video saved"
           recordingState == LiveVideoRecordingState.FAILED -> "Video recording failed"
-          !microphonePermission.isGranted -> "Microphone access is needed for visitor audio"
+          !microphonePermission.isGranted -> "Microphone access is needed for visitor recognition"
           uiState.isThinking -> "Thinking…"
           uiState.isSpeaking -> "Speaking · listening resumes after reply"
           uiState.isListening -> "Listening for a visitor"

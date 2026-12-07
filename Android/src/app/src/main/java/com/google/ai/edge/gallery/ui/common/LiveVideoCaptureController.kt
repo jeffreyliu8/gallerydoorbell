@@ -80,7 +80,6 @@ class LiveVideoCaptureController internal constructor(
       recording =
         capture.output
           .prepareRecording(context, outputOptions)
-          .withAudioEnabled()
           .start(ContextCompat.getMainExecutor(context)) { event ->
             when (event) {
               is VideoRecordEvent.Start -> _recordingState.value = LiveVideoRecordingState.RECORDING
