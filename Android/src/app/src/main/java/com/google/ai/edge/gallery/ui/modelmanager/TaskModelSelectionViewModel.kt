@@ -268,10 +268,11 @@ internal fun isModelSelectable(
   model: Model,
   status: ModelDownloadStatus?,
   isMemoryLow: Boolean = false,
+  forceAvailability: Boolean = false,
 ): Boolean =
   when {
-    isMemoryLow -> false
-    status?.status == ModelDownloadStatusType.UNAVAILABLE -> false
+    !forceAvailability && isMemoryLow -> false
+    !forceAvailability && status?.status == ModelDownloadStatusType.UNAVAILABLE -> false
     status?.status == ModelDownloadStatusType.FAILED -> !model.autoDownloadsOnStartup
     else -> true
   }
@@ -295,13 +296,13 @@ fun ModelSelectionHost.isSavedModelSelectionComplete(
       ModelSelectionTarget.MAIN_MODEL ->
         candidates.any { it.name == mainModel.name } &&
           isDownloaded(mainModel) &&
-          (config.ignoreDeviceMemoryCheck || !isMemoryLow(mainModel))
+          (config.forceModelAvailability || config.ignoreDeviceMemoryCheck || !isMemoryLow(mainModel))
       ModelSelectionTarget.ASR_MODEL,
       ModelSelectionTarget.TTS_MODEL ->
         candidates.any {
           isSavedSelection(section.target, it) &&
             isDownloaded(it) &&
-            (config.ignoreDeviceMemoryCheck || !isMemoryLow(it))
+            (config.forceModelAvailability || config.ignoreDeviceMemoryCheck || !isMemoryLow(it))
         }
     }
   }
@@ -468,7 +469,15 @@ private data class Binding(
 )
 
 private fun Binding.isMemoryLow(model: Model): Boolean =
-  !config.ignoreDeviceMemoryCheck && host.isMemoryLow(model)
+  !config.forceModelAvailability && !config.ignoreDeviceMemoryCheck && host.isMemoryLow(model)
+
+private fun Binding.isSelectable(model: Model, status: ModelDownloadStatus?): Boolean =
+  isModelSelectable(
+    model = model,
+    status = status,
+    isMemoryLow = isMemoryLow(model),
+    forceAvailability = config.forceModelAvailability,
+  )
 
 /** Identifies a model offered by a section of the selection screen. */
 private data class CandidateKey(val sectionId: String, val modelName: String)
@@ -578,11 +587,7 @@ constructor(private val savedStateHandle: SavedStateHandle) : ViewModel() {
     val candidates = candidatesFor(section, currentBinding.task, modelManagerUiState)
     if (
       candidates.none { it.name == model.name } ||
-        !isModelSelectable(
-          model = model,
-          status = modelManagerUiState.modelDownloadStatus[model.name],
-          isMemoryLow = currentBinding.isMemoryLow(model),
-        )
+        !currentBinding.isSelectable(model, modelManagerUiState.modelDownloadStatus[model.name])
     ) {
       return
     }
@@ -1059,7 +1064,7 @@ constructor(private val savedStateHandle: SavedStateHandle) : ViewModel() {
                 model = model,
                 downloadStatus = status,
                 isSelected = model.name == selectedName,
-                isSelectable = isModelSelectable(model, status, isMemoryLow = memoryLow),
+                isSelectable = currentBinding.isSelectable(model, status),
                 isExpanded = model.name in selectionState.expandedModelNames,
                 isMemoryLow = memoryLow,
                 supportedLanguages = supportedLanguagesForCandidate(section.target, model),
@@ -1123,19 +1128,11 @@ constructor(private val savedStateHandle: SavedStateHandle) : ViewModel() {
             val lastName = modelManagerUiState.lastMainModelByTaskId[newBinding.task.id]
             candidates.firstOrNull {
               it.name == lastName &&
-                isModelSelectable(
-                  model = it,
-                  status = modelManagerUiState.modelDownloadStatus[it.name],
-                  isMemoryLow = newBinding.isMemoryLow(it),
-                )
+                newBinding.isSelectable(it, modelManagerUiState.modelDownloadStatus[it.name])
             }
               ?: candidates.firstOrNull {
                 newBinding.task.id in it.bestForTaskIds &&
-                  isModelSelectable(
-                    model = it,
-                    status = modelManagerUiState.modelDownloadStatus[it.name],
-                    isMemoryLow = newBinding.isMemoryLow(it),
-                  )
+                  newBinding.isSelectable(it, modelManagerUiState.modelDownloadStatus[it.name])
               }
           }
           ModelSelectionTarget.ASR_MODEL,
@@ -1144,11 +1141,7 @@ constructor(private val savedStateHandle: SavedStateHandle) : ViewModel() {
               val status = modelManagerUiState.modelDownloadStatus[it.name]
               newBinding.host.isSavedSelection(section.target, it) &&
                 status?.status == ModelDownloadStatusType.SUCCEEDED &&
-                isModelSelectable(
-                  model = it,
-                  status = status,
-                  isMemoryLow = newBinding.isMemoryLow(it),
-                )
+                newBinding.isSelectable(it, status)
             }
         }
       if (preselected != null) {
