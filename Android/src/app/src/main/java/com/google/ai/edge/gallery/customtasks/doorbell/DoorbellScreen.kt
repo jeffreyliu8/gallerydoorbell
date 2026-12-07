@@ -81,6 +81,8 @@ import androidx.core.content.FileProvider
 import com.google.ai.edge.gallery.ui.common.LiveCameraView
 import com.google.ai.edge.gallery.ui.common.LiveVideoCaptureController
 import com.google.ai.edge.gallery.ui.common.LiveVideoRecordingState
+import com.google.ai.edge.gallery.ui.common.PermissionAccessKind
+import com.google.ai.edge.gallery.ui.common.rememberPermissionAccessState
 import com.google.ai.edge.gallery.ui.modelmanager.ModelManagerViewModel
 import com.google.ai.edge.gallery.ui.common.ConfigTab
 import com.google.ai.edge.gallery.ui.common.TaskConfigDialog
@@ -107,6 +109,8 @@ fun DoorbellScreen(
   val modelManagerViewModel: ModelManagerViewModel = data.modelManagerViewModel
   val modelManagerState by modelManagerViewModel.uiState.collectAsStateWithLifecycle()
   val model = modelManagerState.selectedModel
+  val cameraPermission = rememberPermissionAccessState(PermissionAccessKind.CAMERA)
+  val microphonePermission = rememberPermissionAccessState(PermissionAccessKind.MICROPHONE)
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val events by viewModel.events.collectAsState(initial = emptyList())
   val scope = rememberCoroutineScope()
@@ -198,8 +202,10 @@ fun DoorbellScreen(
     }
   }
 
-  LaunchedEffect(model) {
-    viewModel.startListening(model)
+  LaunchedEffect(model, cameraPermission.isGranted, microphonePermission.isGranted) {
+    if (cameraPermission.isGranted) {
+      microphonePermission.requestOrRun { viewModel.startListening(model) }
+    }
   }
 
   LaunchedEffect(modelInitStatus) {
@@ -252,7 +258,10 @@ fun DoorbellScreen(
                 } else if (!wasTriggered) {
                   if (faceDwellStart == 0L) faceDwellStart = now
                   if (now - faceDwellStart >= 700L) {
-                    if (modelInitStatus is com.google.ai.edge.gallery.data.Model.InitializationStatus.Initialized) {
+                    if (
+                      microphonePermission.isGranted &&
+                        modelInitStatus is com.google.ai.edge.gallery.data.Model.InitializationStatus.Initialized
+                    ) {
                       wasTriggered = true
                       scope.launch {
                         val displayName = "Doorbell_${now}.mp4"
@@ -351,6 +360,7 @@ fun DoorbellScreen(
           recordingState == LiveVideoRecordingState.STOPPING -> "Saving visitor video…"
           recordingState == LiveVideoRecordingState.SAVED -> "Video saved"
           recordingState == LiveVideoRecordingState.FAILED -> "Video recording failed"
+          !microphonePermission.isGranted -> "Microphone access is needed for visitor audio"
           uiState.isThinking -> "Thinking…"
           uiState.isSpeaking -> "Speaking · listening resumes after reply"
           uiState.isListening -> "Listening for a visitor"
