@@ -16,6 +16,7 @@
 
 package com.google.ai.edge.gallery.ui.modelmanager
 
+import android.content.Context
 import android.icu.text.ListFormatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
@@ -49,14 +50,18 @@ import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -70,6 +75,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -93,6 +99,7 @@ import com.google.ai.edge.gallery.data.ModelSelectionConfig
 import com.google.ai.edge.gallery.data.ModelSelectionTarget
 import com.google.ai.edge.gallery.data.SpeechLanguageOverlap
 import com.google.ai.edge.gallery.data.Task
+import com.google.ai.edge.gallery.customtasks.doorbell.viewmodels.DoorbellLanguage
 import com.google.ai.edge.gallery.ui.common.ErrorDialog
 import com.google.ai.edge.gallery.ui.common.InfoTooltipIconButton
 import com.google.ai.edge.gallery.ui.common.MobileDataDownloadDialog
@@ -128,6 +135,7 @@ fun SectionedModelSelectionScreen(
   navigateUp: () -> Unit,
   onLaunch: (Model) -> Unit,
   modifier: Modifier = Modifier,
+  showDoorbellLanguageSetting: Boolean = false,
   expandTarget: ModelSelectionTarget? = null,
   onExpandTargetHandled: () -> Unit = {},
   viewModel: TaskModelSelectionViewModel = hiltViewModel(),
@@ -222,6 +230,7 @@ fun SectionedModelSelectionScreen(
     onScrolled = viewModel::onScrolled,
     modelManagerViewModel = modelManagerViewModel,
     modifier = modifier,
+    showDoorbellLanguageSetting = showDoorbellLanguageSetting,
   )
 
   ModelDownloadGatesHost(gates = gates)
@@ -271,11 +280,30 @@ fun SectionedModelSelectionContent(
   onScrolled: () -> Unit,
   modifier: Modifier = Modifier,
   modelManagerViewModel: ModelManagerViewModel? = null,
+  showDoorbellLanguageSetting: Boolean = false,
 ) {
   val headerAnimation = rememberTaskHeaderAnimation(enableAnimation = enableAnimation)
   val listProgress = headerAnimation.modelListProgress
   val listState = rememberLazyListState()
   var showMemoryNotAvailableDialog by remember { mutableStateOf(false) }
+  val context = LocalContext.current
+  var doorbellLanguage by remember(context) {
+    mutableStateOf(
+      DoorbellLanguage.fromTag(
+        context.getSharedPreferences(DoorbellLanguage.PREFERENCES_NAME, Context.MODE_PRIVATE)
+          .getString(DoorbellLanguage.LANGUAGE_PREFERENCE_KEY, null)
+      )
+    )
+  }
+  var showDoorbellLanguageDialog by remember { mutableStateOf(false) }
+  val onDoorbellLanguageSelected: (DoorbellLanguage) -> Unit = { language ->
+    doorbellLanguage = language
+    context.getSharedPreferences(DoorbellLanguage.PREFERENCES_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString(DoorbellLanguage.LANGUAGE_PREFERENCE_KEY, language.tag)
+      .apply()
+    showDoorbellLanguageDialog = false
+  }
 
   // When a section is auto-expanded, scroll its header to the top.
   LaunchedEffect(uiState.scrollToSectionId) {
@@ -295,10 +323,23 @@ fun SectionedModelSelectionContent(
   Scaffold(
     modifier = modifier,
     topBar = {
-      GalleryTopAppBar(
-        title = task.label,
-        leftAction = AppBarAction(actionType = AppBarActionType.NAVIGATE_UP, actionFn = navigateUp),
-      )
+      Column {
+        GalleryTopAppBar(
+          title = task.label,
+          leftAction = AppBarAction(actionType = AppBarActionType.NAVIGATE_UP, actionFn = navigateUp),
+        )
+        if (showDoorbellLanguageSetting) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.End,
+          ) {
+            OutlinedButton(onClick = { showDoorbellLanguageDialog = true }) {
+              Text("Language: ${doorbellLanguage.displayName}")
+              Icon(Icons.Rounded.ArrowDropDown, contentDescription = null)
+            }
+          }
+        }
+      }
     },
     bottomBar = {
       ModelSelectionSummarySheet(
@@ -384,6 +425,34 @@ fun SectionedModelSelectionContent(
 
   if (showMemoryNotAvailableDialog) {
     ModelNotAvailableMemoryAlert(onDismissed = { showMemoryNotAvailableDialog = false })
+  }
+
+  if (showDoorbellLanguageDialog) {
+    AlertDialog(
+      onDismissRequest = { showDoorbellLanguageDialog = false },
+      title = { Text("Doorbell language") },
+      text = {
+        Column {
+          DoorbellLanguage.entries.forEach { language ->
+            Row(
+              modifier = Modifier.fillMaxWidth().clickable {
+                onDoorbellLanguageSelected(language)
+              },
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              RadioButton(
+                selected = doorbellLanguage == language,
+                onClick = { onDoorbellLanguageSelected(language) },
+              )
+              Text(language.displayName)
+            }
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = { showDoorbellLanguageDialog = false }) { Text("Done") }
+      },
+    )
   }
 }
 
