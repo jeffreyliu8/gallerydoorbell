@@ -67,6 +67,7 @@ data class DoorbellUiState(
   val systemPrompt: String = DOORBELL_SYSTEM_PROMPT,
   val activeEventId: String? = null,
   val conversation: List<DoorbellChatMessage> = emptyList(),
+  val asrState: DoorbellAsrState = DoorbellAsrState.STOPPED,
   val visitorCaption: String = "",
   val assistantCaption: String = "",
   val isListening: Boolean = false,
@@ -78,6 +79,14 @@ data class DoorbellUiState(
 enum class DoorbellSpeaker {
   VISITOR,
   DOORBELL,
+}
+
+enum class DoorbellAsrState {
+  STARTING,
+  LISTENING,
+  PAUSED,
+  STOPPED,
+  ERROR,
 }
 
 data class DoorbellChatMessage(
@@ -269,6 +278,7 @@ constructor(
     listenerJob?.cancel()
     listenerJob = null
     silenceJob?.cancel()
+    _uiState.value = _uiState.value.copy(isListening = false, asrState = DoorbellAsrState.STOPPED)
     val event = activeEvent
     if (event != null) {
       viewModelScope.launch {
@@ -279,33 +289,44 @@ constructor(
   }
 
   private suspend fun listenLoop() {
-    _uiState.value = _uiState.value.copy(isListening = true, error = null)
-    while (true) {
-      if (_uiState.value.isThinking || _uiState.value.isSpeaking) {
-        kotlinx.coroutines.delay(200L)
-        continue
-      }
-      try {
-        val settings =
-          AsrSessionSettings(
-            modelId = asrSettingsRepository.selectedModelId.value,
-            languageCode = language.tag,
-            showInterimResults = true,
+    _uiState.value = _uiState.value.copy(isListening = false, asrState = DoorbellAsrState.STARTING, error = null)
+    try {
+      while (true) {
+        if (_uiState.value.isThinking || _uiState.value.isSpeaking) {
+          _uiState.value = _uiState.value.copy(isListening = false, asrState = DoorbellAsrState.PAUSED)
+          kotlinx.coroutines.delay(200L)
+          continue
+        }
+        try {
+          _uiState.value = _uiState.value.copy(isListening = false, asrState = DoorbellAsrState.STARTING, error = null)
+          val settings =
+            AsrSessionSettings(
+              modelId = asrSettingsRepository.selectedModelId.value,
+              languageCode = language.tag,
+              showInterimResults = true,
+            )
+          val service = asrServiceProvider.prepareActiveService(settings)
+          _uiState.value = _uiState.value.copy(isListening = true, asrState = DoorbellAsrState.LISTENING, error = null)
+          val transcript = captureUtterance(service, settings)
+          if (transcript.isNotBlank()) {
+            onVisitorUtterance(transcript)
+          } else {
+            _uiState.value = _uiState.value.copy(isListening = false, asrState = DoorbellAsrState.PAUSED)
+          }
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (error: Exception) {
+          Log.w(TAG, "Doorbell speech recognition failed", error)
+          _uiState.value = _uiState.value.copy(
+            isListening = false,
+            asrState = DoorbellAsrState.ERROR,
+            error = error.message ?: "Speech recognition failed",
           )
-        val service = asrServiceProvider.prepareActiveService(settings)
-        _uiState.value = _uiState.value.copy(isListening = true, error = null)
-        val transcript = captureUtterance(service, settings)
-        if (transcript.isNotBlank()) onVisitorUtterance(transcript)
-      } catch (cancelled: CancellationException) {
-        throw cancelled
-      } catch (error: Exception) {
-        Log.w(TAG, "Doorbell speech recognition failed", error)
-        _uiState.value = _uiState.value.copy(
-          isListening = false,
-          error = error.message ?: "Speech recognition failed",
-        )
-        kotlinx.coroutines.delay(1_000L)
+          kotlinx.coroutines.delay(1_000L)
+        }
       }
+    } finally {
+      _uiState.value = _uiState.value.copy(isListening = false, asrState = DoorbellAsrState.STOPPED)
     }
   }
 
@@ -343,6 +364,12 @@ constructor(
   }
 
   private suspend fun onVisitorUtterance(transcript: String) {
+    _uiState.value =
+      _uiState.value.copy(
+        isListening = false,
+        asrState = DoorbellAsrState.PAUSED,
+        visitorCaption = "",
+      )
     if (!isMainModelReady || currentModel?.instance !is LlmModelInstance) {
       pendingVisitorTranscript = transcript
       return

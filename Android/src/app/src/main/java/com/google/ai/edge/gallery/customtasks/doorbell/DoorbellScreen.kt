@@ -74,6 +74,7 @@ import androidx.compose.material3.OutlinedButton
 import com.google.ai.edge.gallery.customtasks.common.CustomTaskData
 import com.google.ai.edge.gallery.customtasks.doorbell.data.DoorbellEvent
 import com.google.ai.edge.gallery.customtasks.doorbell.viewmodels.DoorbellLanguage
+import com.google.ai.edge.gallery.customtasks.doorbell.viewmodels.DoorbellAsrState
 import com.google.ai.edge.gallery.customtasks.doorbell.viewmodels.DoorbellChatMessage
 import com.google.ai.edge.gallery.customtasks.doorbell.viewmodels.DoorbellSpeaker
 import com.google.ai.edge.gallery.customtasks.doorbell.viewmodels.DoorbellViewModel
@@ -352,6 +353,11 @@ fun DoorbellScreen(
       Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+      AsrIndicator(
+        state = uiState.asrState,
+        microphoneGranted = microphonePermission.isGranted,
+        modifier = Modifier.align(Alignment.CenterHorizontally),
+      )
       RecordingIndicator(recordingState)
       Text(
         text = when {
@@ -481,6 +487,40 @@ private fun RecordingIndicator(state: LiveVideoRecordingState) {
     ) {
       Text("●", color = if (active) Color(0xFFFF5252) else Color(0xFFFFC857))
       Text(label, color = Color.White, style = MaterialTheme.typography.labelLarge)
+    }
+  }
+}
+
+@Composable
+private fun AsrIndicator(
+  state: DoorbellAsrState,
+  microphoneGranted: Boolean,
+  modifier: Modifier = Modifier,
+) {
+  val (label, color) =
+    if (!microphoneGranted) {
+      "MICROPHONE REQUIRED" to Color(0xFFFFC857)
+    } else {
+      when (state) {
+        DoorbellAsrState.STARTING -> "STARTING" to Color(0xFF64B5F6)
+        DoorbellAsrState.LISTENING -> "LISTENING" to Color(0xFF69DB9A)
+        DoorbellAsrState.PAUSED -> "PAUSED" to Color(0xFFFFC857)
+        DoorbellAsrState.STOPPED -> "STOPPED" to Color(0xFFB0BEC5)
+        DoorbellAsrState.ERROR -> "ERROR" to Color(0xFFFF6B6B)
+      }
+    }
+  Surface(
+    modifier = modifier,
+    color = Color.Black.copy(alpha = 0.74f),
+    shape = RoundedCornerShape(50),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Text("●", color = color)
+      Text("ASR · $label", color = Color.White, style = MaterialTheme.typography.labelLarge)
     }
   }
 }
