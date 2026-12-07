@@ -133,7 +133,7 @@ constructor(
     viewModelScope.launch { onVisitorUtterance(pending) }
   }
 
-  fun onPersonDetected(photoPath: String, videoPath: String) {
+  fun onPersonDetected(videoPath: String) {
     if (activeEvent != null) return
     viewModelScope.launch {
       val now = System.currentTimeMillis()
@@ -142,7 +142,6 @@ constructor(
           id = UUID.randomUUID().toString(),
           startedAtMillis = now,
           languageTag = language.tag,
-          photoPath = photoPath,
           videoPath = videoPath,
         )
       activeEvent = event

@@ -18,7 +18,6 @@ package com.google.ai.edge.gallery.customtasks.doorbell
 
 import android.app.Activity
 import android.content.Intent
-import android.graphics.Bitmap
 import android.view.WindowManager
 import androidx.camera.core.CameraSelector
 import androidx.compose.foundation.background
@@ -38,6 +37,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.outlined.Doorbell
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -78,6 +78,7 @@ import com.google.ai.edge.gallery.customtasks.doorbell.viewmodels.DoorbellViewMo
 import androidx.core.content.FileProvider
 import com.google.ai.edge.gallery.ui.common.LiveCameraView
 import com.google.ai.edge.gallery.ui.common.LiveVideoCaptureController
+import com.google.ai.edge.gallery.ui.common.LiveVideoRecordingState
 import com.google.ai.edge.gallery.ui.modelmanager.ModelManagerViewModel
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
@@ -87,6 +88,8 @@ import java.security.MessageDigest
 import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -103,10 +106,9 @@ fun DoorbellScreen(
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val events by viewModel.events.collectAsState(initial = emptyList())
   val scope = rememberCoroutineScope()
-  var photoCapture by remember { mutableStateOf<(suspend () -> Bitmap?)?>(null) }
   var videoCapture by remember { mutableStateOf<LiveVideoCaptureController?>(null) }
   var faceDwellStart by remember { mutableStateOf(0L) }
-  val lastFaceAnalysis = remember { AtomicLong(0L) }
+  val isFaceDetectionInProgress = remember { AtomicBoolean(false) }
   var wasTriggered by remember { mutableStateOf(false) }
   var showEvents by remember { mutableStateOf(false) }
   var showLanguageMenu by remember { mutableStateOf(false) }
@@ -117,6 +119,11 @@ fun DoorbellScreen(
   val pinPrefs = remember { context.getSharedPreferences("doorbell_kiosk", 0) }
   val tapCounter = remember { AtomicLong(0L) }
   val modelInitStatus by model.initStatusFlow.collectAsStateWithLifecycle()
+  val recordingStateFlow =
+    remember(videoCapture) {
+      videoCapture?.recordingState ?: MutableStateFlow(LiveVideoRecordingState.IDLE)
+    }
+  val recordingState by recordingStateFlow.collectAsStateWithLifecycle()
   var pinHash by remember { mutableStateOf(pinPrefs.getString("admin_pin_sha256", null)) }
   fun relockKiosk() {
     showEvents = false
@@ -202,69 +209,75 @@ fun DoorbellScreen(
   }
 
   Box(Modifier.fillMaxSize().background(Color.Black)) {
-    var latestFrame by remember { mutableStateOf<Bitmap?>(null) }
     LiveCameraView(
       modifier = Modifier.fillMaxSize(),
       cameraSelector = CameraSelector.DEFAULT_FRONT_CAMERA,
       preferredSize = 640,
-      photoCapturePreferredSize = 1600,
-      onPhotoCaptureProviderChanged = { photoCapture = it },
+      renderPreview = false,
       onVideoCaptureControllerChanged = { videoCapture = it },
       enableImageAnalysis = true,
+      minimumAnalysisFrameIntervalMillis = 180L,
       onBitmap = { bitmap, imageProxy ->
-        latestFrame = bitmap
         viewModel.setLatestFrame(bitmap)
-        val now = System.currentTimeMillis()
-        val priorAnalysis = lastFaceAnalysis.get()
-        if (now - priorAnalysis >= 180L && lastFaceAnalysis.compareAndSet(priorAnalysis, now)) {
-          val image = InputImage.fromBitmap(bitmap, 0)
-          detector.process(image)
-            .addOnSuccessListener { faces ->
-              val face = faces.maxByOrNull { it.boundingBox.width() }
-              val close = face != null && face.boundingBox.width().toFloat() / bitmap.width >= 0.12f
-              if (!close) {
-                faceDwellStart = 0L
-                wasTriggered = false
-              } else if (!wasTriggered) {
-                if (faceDwellStart == 0L) faceDwellStart = now
-                if (now - faceDwellStart >= 700L) {
-                  if (modelInitStatus is com.google.ai.edge.gallery.data.Model.InitializationStatus.Initialized) {
-                    wasTriggered = true
-                    scope.launch {
-                    val dir = File(context.filesDir, "doorbell_events").apply { mkdirs() }
-                    val id = "visitor_${now}"
-                    val photo = File(dir, "${id}.jpg")
-                    val imageBitmap = photoCapture?.invoke() ?: latestFrame
-                    if (imageBitmap != null) {
-                      photo.outputStream().use {
-                        imageBitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)
+        if (isFaceDetectionInProgress.compareAndSet(false, true)) {
+          val inputImage = runCatching { InputImage.fromBitmap(bitmap, 0) }.getOrNull()
+          imageProxy.close()
+          if (inputImage == null) {
+            isFaceDetectionInProgress.set(false)
+          } else {
+            detector.process(inputImage)
+              .addOnSuccessListener { faces ->
+                val now = System.currentTimeMillis()
+                val face = faces.maxByOrNull { it.boundingBox.width() }
+                val close = face != null && face.boundingBox.width().toFloat() / bitmap.width >= 0.12f
+                if (!close) {
+                  faceDwellStart = 0L
+                  wasTriggered = false
+                } else if (!wasTriggered) {
+                  if (faceDwellStart == 0L) faceDwellStart = now
+                  if (now - faceDwellStart >= 700L) {
+                    if (modelInitStatus is com.google.ai.edge.gallery.data.Model.InitializationStatus.Initialized) {
+                      wasTriggered = true
+                      scope.launch {
+                        val dir = File(context.filesDir, "doorbell_events").apply { mkdirs() }
+                        val id = "visitor_${now}"
+                        val video = File(dir, "${id}.mp4")
+                        val isRecording =
+                          try {
+                            videoCapture?.start(video) == true
+                          } catch (error: Exception) {
+                            video.delete()
+                            false
+                          }
+                        viewModel.onPersonDetected(if (isRecording) video.absolutePath else "")
                       }
+                    } else {
+                      faceDwellStart = now
                     }
-                    val video = File(dir, "${id}.mp4")
-                    val isRecording =
-                      try {
-                        videoCapture?.start(video) == true
-                      } catch (error: Exception) {
-                        video.delete()
-                        false
-                      }
-                    viewModel.onPersonDetected(
-                      photo.absolutePath,
-                      if (isRecording) video.absolutePath else "",
-                    )
-                    }
-                  } else {
-                    faceDwellStart = now
                   }
                 }
               }
-            }
-            .addOnCompleteListener { imageProxy.close() }
+              .addOnCompleteListener { isFaceDetectionInProgress.set(false) }
+          }
         } else {
           imageProxy.close()
         }
       },
     )
+
+    Column(
+      modifier = Modifier.align(Alignment.Center),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Outlined.Doorbell,
+        contentDescription = null,
+        tint = Color(0xFFFFC857),
+        modifier = Modifier.size(68.dp),
+      )
+      Text("Ready for visitors", color = Color.White.copy(alpha = 0.78f))
+    }
 
     // Header and language setting.
     Row(
@@ -290,10 +303,16 @@ fun DoorbellScreen(
       Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+      RecordingIndicator(recordingState)
       CaptionCard(label = "DOORBELL", text = uiState.assistantCaption)
       CaptionCard(label = "VISITOR", text = uiState.visitorCaption)
       Text(
         text = when {
+          recordingState == LiveVideoRecordingState.STARTING -> "Starting visitor video…"
+          recordingState == LiveVideoRecordingState.RECORDING -> "Recording visitor video"
+          recordingState == LiveVideoRecordingState.STOPPING -> "Saving visitor video…"
+          recordingState == LiveVideoRecordingState.SAVED -> "Video saved"
+          recordingState == LiveVideoRecordingState.FAILED -> "Video recording failed"
           uiState.isThinking -> "Thinking…"
           uiState.isSpeaking -> "Speaking · listening resumes after reply"
           uiState.isListening -> "Listening for a visitor"
@@ -378,6 +397,30 @@ fun DoorbellScreen(
 }
 
 @Composable
+private fun RecordingIndicator(state: LiveVideoRecordingState) {
+  val active = state == LiveVideoRecordingState.RECORDING
+  val label =
+    when (state) {
+      LiveVideoRecordingState.STARTING -> "Starting video"
+      LiveVideoRecordingState.RECORDING -> "RECORDING"
+      LiveVideoRecordingState.STOPPING -> "Saving video"
+      LiveVideoRecordingState.SAVED -> "Video saved"
+      LiveVideoRecordingState.FAILED -> "Video recording failed"
+      LiveVideoRecordingState.IDLE -> return
+    }
+  Surface(color = Color.Black.copy(alpha = 0.74f), shape = RoundedCornerShape(50)) {
+    Row(
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Text("●", color = if (active) Color(0xFFFF5252) else Color(0xFFFFC857))
+      Text(label, color = Color.White, style = MaterialTheme.typography.labelLarge)
+    }
+  }
+}
+
+@Composable
 private fun CaptionCard(label: String, text: String) {
   if (text.isBlank()) return
   Surface(color = Color.Black.copy(alpha = 0.72f), shape = RoundedCornerShape(18.dp)) {
@@ -401,9 +444,6 @@ private fun EventRow(event: DoorbellEvent, onDelete: () -> Unit) {
       }
       if (event.appearanceDescription.isNotBlank()) Text(event.appearanceDescription, style = MaterialTheme.typography.bodySmall)
       Row {
-        event.photoPath?.let { path ->
-          TextButton(onClick = { openDoorbellMedia(context, path, "image/jpeg") }) { Text("Photo") }
-        }
         event.videoPath?.takeIf { it.isNotBlank() }?.let { path ->
           TextButton(onClick = { openDoorbellMedia(context, path, "video/mp4") }) { Text("Video") }
         }

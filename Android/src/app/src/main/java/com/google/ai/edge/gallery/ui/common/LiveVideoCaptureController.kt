@@ -25,10 +25,22 @@ import androidx.camera.video.Recorder
 import androidx.core.content.ContextCompat
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** Controls a video use case already bound by [LiveCameraView]. Recordings contain video only. */
+enum class LiveVideoRecordingState {
+  IDLE,
+  STARTING,
+  RECORDING,
+  STOPPING,
+  SAVED,
+  FAILED,
+}
+
 class LiveVideoCaptureController internal constructor(
   private val context: Context,
   private val capture: VideoCapture<Recorder>,
@@ -36,28 +48,50 @@ class LiveVideoCaptureController internal constructor(
   private val mutex = Mutex()
   private var recording: Recording? = null
   private var finalized: CompletableDeferred<File?>? = null
+  private val _recordingState = MutableStateFlow(LiveVideoRecordingState.IDLE)
+  val recordingState: StateFlow<LiveVideoRecordingState> = _recordingState.asStateFlow()
 
   suspend fun start(file: File): Boolean = mutex.withLock {
     if (recording != null) return@withLock false
     file.parentFile?.mkdirs()
+    _recordingState.value = LiveVideoRecordingState.STARTING
     val result = CompletableDeferred<File?>()
     finalized = result
-    recording =
-      capture.output
-        .prepareRecording(context, FileOutputOptions.Builder(file).build())
-        .start(ContextCompat.getMainExecutor(context)) { event ->
-          if (event is VideoRecordEvent.Finalize) {
-            result.complete(if (event.hasError()) null else file)
-            recording = null
+    try {
+      recording =
+        capture.output
+          .prepareRecording(context, FileOutputOptions.Builder(file).build())
+          .start(ContextCompat.getMainExecutor(context)) { event ->
+            when (event) {
+              is VideoRecordEvent.Start -> _recordingState.value = LiveVideoRecordingState.RECORDING
+              is VideoRecordEvent.Finalize -> {
+                val savedFile = if (event.hasError()) null else file
+                _recordingState.value =
+                  if (savedFile == null) LiveVideoRecordingState.FAILED
+                  else LiveVideoRecordingState.SAVED
+                result.complete(savedFile)
+                recording = null
+              }
+            }
           }
-        }
-    true
+      true
+    } catch (error: Exception) {
+      recording = null
+      _recordingState.value = LiveVideoRecordingState.FAILED
+      throw error
+    }
   }
 
   suspend fun stop(): File? {
     val (active, result) = mutex.withLock { recording to finalized }
     if (active == null || result == null) return null
-    active.stop()
-    return result.await()
+    _recordingState.value = LiveVideoRecordingState.STOPPING
+    return try {
+      active.stop()
+      result.await()
+    } catch (error: Exception) {
+      _recordingState.value = LiveVideoRecordingState.FAILED
+      throw error
+    }
   }
 }

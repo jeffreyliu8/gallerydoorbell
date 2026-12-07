@@ -28,7 +28,7 @@ import androidx.room.RoomDatabase
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
-/** A saved visitor session. Media is kept as an app-private file, referenced by absolute path. */
+/** A saved visitor session. Video is kept as an app-private file, referenced by absolute path. */
 @Entity(tableName = "doorbell_events")
 data class DoorbellEvent(
   @PrimaryKey val id: String,
@@ -38,6 +38,7 @@ data class DoorbellEvent(
   val visitorTranscript: String = "",
   val assistantTranscript: String = "",
   val appearanceDescription: String = "",
+  /** Retained for existing records; new Doorbell events save video only. */
   val photoPath: String? = null,
   val videoPath: String? = null,
 )

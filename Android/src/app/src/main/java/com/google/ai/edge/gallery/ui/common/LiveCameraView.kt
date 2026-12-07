@@ -20,6 +20,7 @@ import android.Manifest
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.os.SystemClock
 import android.util.Log
 import android.util.Size
 import android.widget.Toast
@@ -80,6 +81,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -122,6 +124,8 @@ private const val FOCUS_AUTO_CANCEL_DURATION_SECONDS = 5L
  * @param enableImageAnalysis When `true`, binds CameraX [ImageAnalysis] and delivers each frame to
  *   [onBitmap]. When `false`, skips [ImageAnalysis] completely and renders [renderPreview] via a
  *   hardware CameraX [PreviewView] (zero-copy GPU surface, no per-frame CPU bitmap conversion).
+ * @param minimumAnalysisFrameIntervalMillis Minimum elapsed time between analyzed frames. Frames
+ *   arriving sooner are dropped before conversion to a [Bitmap].
  */
 @Composable
 fun LiveCameraView(
@@ -141,6 +145,7 @@ fun LiveCameraView(
   fallBackToAvailableCamera: Boolean = false,
   skipFramesWhilePaused: Boolean = false,
   enableImageAnalysis: Boolean = true,
+  minimumAnalysisFrameIntervalMillis: Long = 0L,
   onPermissionDeniedChanged: (Boolean) -> Unit = {},
   permissionDeniedContent: (@Composable () -> Unit)? = null,
 ) {
@@ -239,6 +244,7 @@ fun LiveCameraView(
         cameraSelector = cameraSelector,
         fallBackToAvailableCamera = fallBackToAvailableCamera,
         enableImageAnalysis = enableImageAnalysis,
+        minimumAnalysisFrameIntervalMillis = minimumAnalysisFrameIntervalMillis,
         previewSurfaceProvider = previewView?.surfaceProvider,
         shouldSkipFrame = { currentSkipFramesWhilePaused && currentIsPaused },
         onError = currentOnError,
@@ -291,6 +297,7 @@ fun LiveCameraView(
     outputImageFormat,
     fallBackToAvailableCamera,
     enableImageAnalysis,
+    minimumAnalysisFrameIntervalMillis,
     previewView,
     isPermissionGranted,
   ) {
@@ -393,6 +400,7 @@ private suspend fun startCamera(
   cameraSelector: CameraSelector,
   fallBackToAvailableCamera: Boolean,
   enableImageAnalysis: Boolean,
+  minimumAnalysisFrameIntervalMillis: Long,
   previewSurfaceProvider: Preview.SurfaceProvider?,
   shouldSkipFrame: () -> Boolean,
   onError: (() -> Unit)? = null,
@@ -407,6 +415,7 @@ private suspend fun startCamera(
     }
 
   val frameRotationDegrees = AtomicInteger(0)
+  val lastDecodedFrameAtMillis = AtomicLong(0L)
 
   val preview = previewSurfaceProvider?.let { surfaceProvider ->
     Preview.Builder().setResolutionSelector(buildResolutionSelector(preferredSize)).build().also {
@@ -424,11 +433,18 @@ private suspend fun startCamera(
         .also {
           it.setAnalyzer(cameraExecutor) { imageProxy ->
             frameRotationDegrees.set(imageProxy.imageInfo.rotationDegrees)
+            val nowMillis = SystemClock.elapsedRealtime()
             // When paused (e.g. during LLM inference), avoid any bitmap decoding or CPU overhead.
-            if (shouldSkipFrame()) {
+            val lastDecodedAt = lastDecodedFrameAtMillis.get()
+            if (
+              shouldSkipFrame() ||
+                (minimumAnalysisFrameIntervalMillis > 0L &&
+                  nowMillis - lastDecodedAt < minimumAnalysisFrameIntervalMillis)
+            ) {
               imageProxy.close()
               return@setAnalyzer
             }
+            lastDecodedFrameAtMillis.set(nowMillis)
 
             val bitmap = imageProxyToUprightBitmapOrNull(imageProxy, effectiveCameraSelector)
             if (bitmap == null) {
