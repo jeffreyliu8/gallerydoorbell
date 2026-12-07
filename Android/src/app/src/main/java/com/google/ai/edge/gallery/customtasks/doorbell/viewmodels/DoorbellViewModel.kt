@@ -27,6 +27,8 @@ import com.google.ai.edge.gallery.customtasks.doorbell.data.DoorbellEventDao
 import com.google.ai.edge.gallery.customtasks.doorbell.DOORBELL_SYSTEM_PROMPT
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.services.PcmAudioStreamPlayer
 import com.google.ai.edge.gallery.data.Model
+import com.google.ai.edge.gallery.data.BuiltInTaskId
+import com.google.ai.edge.gallery.data.SystemPromptRepository
 import com.google.ai.edge.gallery.services.asr.AsrServiceProvider
 import com.google.ai.edge.gallery.services.asr.AsrSettingsRepository
 import com.google.ai.edge.gallery.services.asr.AsrSessionSettings
@@ -62,6 +64,7 @@ private const val TAG = "AGDoorbellVM"
 
 data class DoorbellUiState(
   val language: DoorbellLanguage = DoorbellLanguage.ENGLISH,
+  val systemPrompt: String = DOORBELL_SYSTEM_PROMPT,
   val activeEventId: String? = null,
   val conversation: List<DoorbellChatMessage> = emptyList(),
   val visitorCaption: String = "",
@@ -99,6 +102,7 @@ constructor(
   private val ttsServiceProvider: TtsServiceProvider,
   private val ttsSettingsRepository: TtsSettingsRepository,
   private val pcmPlayer: PcmAudioStreamPlayer,
+  private val systemPromptRepository: SystemPromptRepository,
 ) : ViewModel() {
   private val _uiState = MutableStateFlow(DoorbellUiState())
   val uiState = _uiState.asStateFlow()
@@ -122,6 +126,20 @@ constructor(
 
   init {
     _uiState.value = _uiState.value.copy(language = language)
+    viewModelScope.launch {
+      val savedPrompt =
+        systemPromptRepository.getCustomSystemPrompt(BuiltInTaskId.LLM_DOORBELL).first()
+      if (savedPrompt != null) {
+        _uiState.value = _uiState.value.copy(systemPrompt = savedPrompt)
+      }
+    }
+  }
+
+  fun updateSystemPrompt(prompt: String) {
+    _uiState.value = _uiState.value.copy(systemPrompt = prompt)
+    viewModelScope.launch {
+      systemPromptRepository.updateSystemPrompt(BuiltInTaskId.LLM_DOORBELL, prompt)
+    }
   }
 
   fun setLanguage(language: DoorbellLanguage) {
@@ -179,7 +197,7 @@ constructor(
           model = currentModel!!,
           supportImage = true,
           supportAudio = false,
-          systemInstruction = Contents.of(DOORBELL_SYSTEM_PROMPT),
+          systemInstruction = Contents.of(_uiState.value.systemPrompt),
         )
       } catch (error: Exception) {
         Log.e(TAG, "Could not start a fresh visitor conversation", error)

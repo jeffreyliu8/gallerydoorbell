@@ -383,6 +383,10 @@ fun DoorbellScreen(
         task = task,
         model = model,
         modelManagerViewModel = modelManagerViewModel,
+        allowEditingSystemPrompt = true,
+        curSystemPrompt = uiState.systemPrompt,
+        defaultSystemPrompt = com.google.ai.edge.gallery.customtasks.doorbell.DOORBELL_SYSTEM_PROMPT,
+        onSystemPromptChanged = viewModel::updateSystemPrompt,
         initialTab = ConfigTab.AUDIO,
         onDismissed = { showConfigureSettings = false },
       )
